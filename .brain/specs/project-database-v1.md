@@ -38,7 +38,9 @@ Machine login cookies, browser sessions, API keys, PostgreSQL credentials, encry
 
 ## Synchronization and recovery
 
-Normal synchronization uploads changed project data. Hash comparison avoids resending unchanged recovery files. Local writes remain available when PostgreSQL is unavailable, and the next synchronization recomputes the pending changes. SQLite's online backup API captures committed WAL content. A changing ordinary file causes that attempt to retry later. Per-project remote transactions publish metadata, files and relational projections together.
+Normal synchronization hashes files incrementally and sends changed files in bounded batches from a worker. The local manifest reuses hashes for unchanged ordinary files. SQLite's online backup API captures committed WAL content. A changing file causes the attempt to retry later. Per-project transactions publish metadata, files and relational projections together. Restore reads batches into a staging directory and verifies checksums before switching to the recovered copy.
+
+Project changes and shutdown can interrupt a background backup. Shutdown makes a short final backup attempt after saving local state. Pending changes are retried on the next synchronization.
 
 Each remote update compares the last observed revision while holding a project advisory lock. An outdated device with divergent changes receives `PROJECT_BACKUP_CONFLICT`, preserving its local files. Explicit pull and account login restore only projects whose local content still matches the last synchronized snapshot. Remote reads verify the expected revision inside a repeatable-read transaction.
 

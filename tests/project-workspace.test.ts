@@ -7,7 +7,7 @@ import { randomUUID } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import { createProjectWorkspace } from '../src/infrastructure/projects/workspace.js';
 import { passwordHash, passwordMatches, type ProjectBackupStore, type RemoteProject } from '../src/infrastructure/projects/postgres.js';
-import { restoreProject, safePath, sha256, snapshotProject, type BackupFile } from '../src/infrastructure/projects/snapshot.js';
+import { readSnapshotFile, restoreProject, safePath, sha256, snapshotProject, withProjectSnapshot, type BackupFile } from '../src/infrastructure/projects/snapshot.js';
 import type { SecretStore } from '../src/application/ports/secret-store.js';
 
 function memorySecrets(): SecretStore {
@@ -43,13 +43,13 @@ function memoryCloud(): ProjectBackupStore & { stored: Map<string, RemoteProject
       for (const project of stored.values()) if (project.ownerId === id) project.ownerId = userId;
     },
     async list(ownerId) { return [...stored.values()].filter(project => project.ownerId === ownerId).map(project => ({ ...project })); },
-    async files(ownerId, id, revision) {
+    async *files(ownerId, id, revision) {
       const project = stored.get(id);
       assert.equal(project?.ownerId, ownerId);
       if (project?.revision !== revision) throw Error('PROJECT_BACKUP_CONFLICT');
-      return files.get(id)!.map(file => ({ ...file, content: Buffer.from(file.content) }));
+      yield* files.get(id)!.map(file => ({ ...file, content: Buffer.from(file.content) }));
     },
-    async upload(input) {
+    async upload(input, snapshot) {
       this.uploads++;
       const existing = stored.get(input.project.id);
       if (existing && existing.ownerId !== input.ownerId) throw Error('PROJECT_ACCESS_DENIED');
@@ -57,9 +57,14 @@ function memoryCloud(): ProjectBackupStore & { stored: Map<string, RemoteProject
         if (existing.fingerprint === input.fingerprint) return existing.revision;
         throw Error('PROJECT_BACKUP_CONFLICT');
       }
+      const saved: BackupFile[] = [];
+      for (const entry of snapshot.files) {
+        const { path, category, sha256 } = entry;
+        saved.push({ path, category, sha256, content: await readSnapshotFile(snapshot, entry) });
+      }
       stored.set(input.project.id, { ...input.project, ownerId: input.ownerId, revision: input.revision + 1,
         fingerprint: input.fingerprint, sourceDirectory: input.sourceDirectory, deletedAt: input.deletedAt });
-      files.set(input.project.id, input.files.map(file => ({ ...file, content: Buffer.from(file.content) })));
+      files.set(input.project.id, saved);
       return input.revision + 1;
     },
     async close() {},
@@ -160,8 +165,51 @@ test('snapshot rejects traversal and corrupt files and excludes machine secrets'
     writeFileSync(join(root, '.env'), 'secret'); writeFileSync(join(root, 'public.json'), '{}');
     assert.deepEqual((await snapshotProject(root)).map(file => file.path), ['public.json']);
     assert.throws(() => safePath(root, '../escape'), /PROJECT_BACKUP_PATH_INVALID/);
-    assert.throws(() => restoreProject(join(root, 'restored'), root, [{ path: 'x', category: 'state', sha256: sha256('expected'), content: Buffer.from('wrong') }]), /PROJECT_BACKUP_CORRUPT/);
+    await assert.rejects(restoreProject(join(root, 'restored'), root, [{ path: 'x', category: 'state', sha256: sha256('expected'), content: Buffer.from('wrong') }]), /PROJECT_BACKUP_CORRUPT/);
   } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('a backup manifest verifies each file when it is read for upload', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'csd-project-manifest-'));
+  try {
+    const file = join(root, 'evidence.jsonl');
+    writeFileSync(file, 'original');
+    await withProjectSnapshot(root, async snapshot => {
+      assert.deepEqual(snapshot.files, [{ path: 'evidence.jsonl', category: 'raw', size: 8, sha256: sha256('original') }]);
+      assert.equal((await readSnapshotFile(snapshot, snapshot.files[0]!)).toString(), 'original');
+      writeFileSync(file, 'modified');
+      await assert.rejects(readSnapshotFile(snapshot, snapshot.files[0]!), /PROJECT_BACKUP_BUSY/);
+    });
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('interrupting a background backup leaves local changes pending and retryable', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'csd-project-interrupt-'));
+  const cloud = memoryCloud();
+  const workspace = await createProjectWorkspace({ directory: root, backupStore: cloud });
+  try {
+    const id = workspace.state().activeProjectId;
+    await workspace.sync();
+    writeFileSync(join(workspace.activeDirectory(), 'journal.jsonl'), 'saved');
+    const upload = cloud.upload.bind(cloud);
+    let started!: () => void;
+    const uploading = new Promise<void>(resolve => { started = resolve; });
+    cloud.upload = async (_input, _snapshot, signal) => {
+      const cancelled = new Promise<never>((_resolve, reject) => signal!.addEventListener('abort', () => reject(signal!.reason), { once: true }));
+      started();
+      return cancelled;
+    };
+    const controller = new AbortController();
+    const background = workspace.sync({ signal: controller.signal });
+    await uploading;
+    controller.abort();
+    assert.equal((await background).backup.status, 'PENDING');
+    assert.equal(cloud.stored.get(id)?.revision, 1);
+    assert.equal(readFileSync(join(workspace.activeDirectory(), 'journal.jsonl'), 'utf8'), 'saved');
+    cloud.upload = upload;
+    assert.equal((await workspace.sync()).backup.status, 'SYNCED');
+    assert.equal(cloud.stored.get(id)?.revision, 2);
+  } finally { await workspace.close(); rmSync(root, { recursive: true, force: true }); }
 });
 
 test('passwords use salted scrypt hashes with exact comparisons', () => {
@@ -185,7 +233,7 @@ test('restore rebases operational paths and preserves hashed evidence bytes', as
     const journal = '{ "source": ' + JSON.stringify(source) + ', "sequence": 1 }\r\n';
     writeFileSync(join(source, 'retained-import.json'), evidence);
     writeFileSync(join(source, 'conversation-events.jsonl'), journal);
-    restoreProject(target, source, await snapshotProject(source));
+    await restoreProject(target, source, await snapshotProject(source));
     assert.equal(readFileSync(join(target, 'retained-import.json'), 'utf8'), evidence);
     assert.equal(readFileSync(join(target, 'conversation-events.jsonl'), 'utf8'), journal);
     const restoredConfig = JSON.parse(readFileSync(join(target, collector, 'config.json'), 'utf8'));
@@ -206,7 +254,7 @@ test('failed remote download can be retried and an expired session cannot pull f
     await first.register({ username: 'person', password: 'simple' });
     const second = await createProjectWorkspace({ directory: join(root, 'two'), backupStore: cloud, secretStore: secrets });
     const readFiles = cloud.files.bind(cloud);
-    cloud.files = async () => { throw Error('temporary transport failure'); };
+    cloud.files = async function* () { throw Error('temporary transport failure'); };
     await assert.rejects(second.login({ username: 'person', password: 'simple' }), /PROJECT_DATABASE_UNAVAILABLE/);
     assert.ok(!second.state().projects.some(project => project.id === id));
     cloud.files = readFiles;

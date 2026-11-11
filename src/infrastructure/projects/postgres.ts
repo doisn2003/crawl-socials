@@ -1,12 +1,11 @@
 import { randomBytes, randomUUID, scryptSync, timingSafeEqual } from 'node:crypto';
-import { Pool } from 'pg';
+import { Pool, type PoolClient } from 'pg';
 import { DatabaseSync } from 'node:sqlite';
-import { join } from 'node:path';
-import { tmpdir } from 'node:os';
-import { writeFileSync, rmSync } from 'node:fs';
+import { Worker } from 'node:worker_threads';
 import type { CsdProject } from '../../shared/projects.js';
 import { PROJECT_SCHEMA_SQL } from './schema.js';
-import { sha256, type BackupFile } from './snapshot.js';
+import { readSnapshotFile, safePath, sha256, type BackupFile, type ProjectSnapshot } from './snapshot.js';
+import type { BackupWorkerData, BackupWorkerResult } from './postgres-backup-worker.js';
 
 export interface RemoteProject extends CsdProject {
   ownerId: string; revision: number; fingerprint: string; sourceDirectory: string; deletedAt: string | null;
@@ -18,9 +17,21 @@ export interface ProjectBackupStore {
   revoke(token: string): Promise<void>;
   claim(guestId: string, secret: string, userId: string): Promise<void>;
   list(ownerId: string): Promise<RemoteProject[]>;
-  files(ownerId: string, id: string, revision: number): Promise<BackupFile[]>;
-  upload(input: { ownerId: string; deviceId: string; project: CsdProject; revision: number; fingerprint: string; sourceDirectory: string; deletedAt: string | null; files: BackupFile[] }): Promise<number>;
+  files(ownerId: string, id: string, revision: number): AsyncIterable<BackupFile>;
+  upload(input: ProjectUpload, snapshot: ProjectSnapshot, signal?: AbortSignal): Promise<number>;
   close(): Promise<void>;
+}
+
+function* backupBatches<T extends { size: number }>(entries: Iterable<T>): Generator<T[]> {
+  let batch: T[] = [], size = 0;
+  for (const entry of entries) {
+    if (batch.length && (batch.length >= 64 || size + entry.size > 8 * 1024 * 1024)) {
+      yield batch;
+      batch = []; size = 0;
+    }
+    batch.push(entry); size += entry.size;
+  }
+  if (batch.length) yield batch;
 }
 
 export function passwordHash(password: string): string {
@@ -97,78 +108,137 @@ export function createPostgresBackup(databaseUrl: string): ProjectBackupStore {
       return rows.rows.map(row => ({ id: row.id, name: row.name, avatar: row.avatar, createdAt: new Date(row.created_at).toISOString(), updatedAt: new Date(row.updated_at).toISOString(),
         ownerId: row.owner_id, revision: Number(row.revision), fingerprint: row.fingerprint, sourceDirectory: row.source_directory, deletedAt: row.deleted_at ? new Date(row.deleted_at).toISOString() : null }));
     },
-    async files(ownerId, id, revision) {
+    async *files(ownerId, id, revision) {
       await ready();
       const client = await pool.connect();
       try {
         await client.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');
         const project = await client.query('SELECT revision FROM csd_backup.projects WHERE owner_id=$1 AND id=$2', [ownerId,id]);
         if (!project.rows[0] || Number(project.rows[0].revision) !== revision) throw Error('PROJECT_BACKUP_CONFLICT');
-        const rows = await client.query('SELECT path,category,sha256,content FROM csd_backup.project_files WHERE project_id=$1', [id]);
-        await client.query('COMMIT');
-        return rows.rows as BackupFile[];
-      } catch(error) { await client.query('ROLLBACK').catch(() => {}); throw error; }
-      finally { client.release(); }
+        const { rows } = await client.query<{ path: string; size: number }>(
+          'SELECT path,octet_length(content) AS size FROM csd_backup.project_files WHERE project_id=$1 ORDER BY path', [id]);
+        for (const batch of backupBatches(rows)) {
+          const blobs = await client.query<BackupFile>(`SELECT path,category,sha256,content FROM csd_backup.project_files
+            WHERE project_id=$1 AND path=ANY($2::text[]) ORDER BY path`, [id, batch.map(file => file.path)]);
+          yield* blobs.rows;
+        }
+      } finally { await client.query('ROLLBACK').catch(() => {}); client.release(); }
     },
-    async upload(input) {
+    async upload(input, snapshot, signal) {
       await ready();
-      const client = await pool.connect();
-      try {
-        await client.query('BEGIN');
-        await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', [input.project.id]);
-        const existing = await client.query('SELECT owner_id,revision,fingerprint FROM csd_backup.projects WHERE id=$1 FOR UPDATE', [input.project.id]);
-        const row = existing.rows[0];
-        if (row && row.owner_id !== input.ownerId) throw Error('PROJECT_ACCESS_DENIED');
-        if (row && Number(row.revision) !== input.revision) {
-          if (row.fingerprint === input.fingerprint) { await client.query('COMMIT'); return Number(row.revision); }
-          throw Error('PROJECT_BACKUP_CONFLICT');
-        }
-        if (!row && input.revision !== 0) throw Error('PROJECT_BACKUP_CONFLICT');
-        const revision = input.revision + 1;
-        await client.query(`INSERT INTO csd_backup.projects(id,owner_id,name,avatar,created_at,updated_at,deleted_at,revision,fingerprint,source_directory,device_id)
-          VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)
-          ON CONFLICT(id) DO UPDATE SET name=excluded.name,avatar=excluded.avatar,updated_at=excluded.updated_at,deleted_at=excluded.deleted_at,
-            revision=excluded.revision,fingerprint=excluded.fingerprint,source_directory=excluded.source_directory,device_id=excluded.device_id,backed_up_at=now()`,
-          [input.project.id,input.ownerId,input.project.name,input.project.avatar,input.project.createdAt,input.project.updatedAt,input.deletedAt,revision,input.fingerprint,input.sourceDirectory,input.deviceId]);
-        const manifest = await client.query('SELECT path,sha256 FROM csd_backup.project_files WHERE project_id=$1', [input.project.id]);
-        const hashes = new Map(manifest.rows.map(row => [String(row.path), String(row.sha256)]));
-        const changedFiles = input.files.filter(file => hashes.get(file.path) !== file.sha256);
-        const paths = input.files.map(file => file.path);
-        await client.query('DELETE FROM csd_backup.project_files WHERE project_id=$1 AND NOT(path=ANY($2::text[]))', [input.project.id, paths]);
-        await client.query('DELETE FROM csd_backup.project_records WHERE project_id=$1 AND NOT(record_key=ANY($2::text[]))', [input.project.id, paths]);
-        for (const file of changedFiles) {
-          await client.query(`INSERT INTO csd_backup.project_files(project_id,path,category,sha256,content) VALUES($1,$2,$3,$4,$5)
-            ON CONFLICT(project_id,path) DO UPDATE SET category=excluded.category,sha256=excluded.sha256,content=excluded.content,updated_at=now()
-            WHERE csd_backup.project_files.sha256<>excluded.sha256`, [input.project.id,file.path,file.category,file.sha256,file.content]);
-          if (file.path.endsWith('.json')) {
-            let payload: unknown;
-            try { payload = JSON.parse(file.content.toString('utf8')); } catch { continue; }
-            await client.query(`INSERT INTO csd_backup.project_records(project_id,kind,record_key,payload) VALUES($1,$2,$3,$4::jsonb)
-              ON CONFLICT(project_id,kind,record_key) DO UPDATE SET payload=excluded.payload`, [input.project.id,file.category,file.path,JSON.stringify(payload)]);
-          }
-        }
-        const canonical = changedFiles.find(file => file.path === 'project-posts.sqlite');
-        if (canonical) {
-          const temporary = join(tmpdir(), 'csd-posts-' + randomUUID() + '.sqlite');
-          writeFileSync(temporary, canonical.content, { mode: 0o600 });
-          const database = new DatabaseSync(temporary, { readOnly: true });
-          try {
-            await client.query('DELETE FROM csd_backup.project_posts WHERE project_id=$1', [input.project.id]);
-            const posts = database.prepare('SELECT * FROM posts').all().map(post => ({ ...post, payload: JSON.parse(String(post.payload)), assessment: post.assessment ? JSON.parse(String(post.assessment)) : null }));
-            await client.query(`INSERT INTO csd_backup.project_posts(project_id,platform,root_id,first_run_id,first_seen_at,last_seen_at,payload,assessment)
-              SELECT $1,platform,root_id,first_run_id,first_seen_at,last_seen_at,payload,assessment
-              FROM jsonb_to_recordset($2::jsonb) AS p(platform text,root_id text,first_run_id text,first_seen_at timestamptz,last_seen_at timestamptz,payload jsonb,assessment jsonb)`, [input.project.id, JSON.stringify(posts)]);
-            const memberships = database.prepare('SELECT * FROM run_posts').all().map(row => ({ ...row, previously_collected: row.previously_collected === 1 }));
-            await client.query(`INSERT INTO csd_backup.project_run_posts(project_id,run_id,platform,root_id,previously_collected)
-              SELECT $1,run_id,platform,root_id,previously_collected
-              FROM jsonb_to_recordset($2::jsonb) AS r(run_id text,platform text,root_id text,previously_collected boolean)`, [input.project.id, JSON.stringify(memberships)]);
-          } finally { database.close(); rmSync(temporary, { force: true }); }
-        }
-        await client.query('COMMIT');
-        return revision;
-      } catch (error) { await client.query('ROLLBACK').catch(() => {}); throw error; }
-      finally { client.release(); }
+      return uploadInWorker({ databaseUrl, input, snapshot }, signal);
     },
     async close() { await pool.end(); },
   };
+}
+
+export interface ProjectUpload {
+  ownerId: string; deviceId: string; project: CsdProject; revision: number; fingerprint: string;
+  sourceDirectory: string; deletedAt: string | null;
+}
+
+async function uploadInWorker(data: BackupWorkerData, signal?: AbortSignal): Promise<number> {
+  signal?.throwIfAborted();
+  const worker = new Worker(new URL('./postgres-backup-worker.js', import.meta.url), { workerData: data });
+  let deadline: ReturnType<typeof setTimeout> | undefined;
+  const cancel = () => {
+    worker.postMessage('cancel');
+    deadline = setTimeout(() => void worker.terminate(), 5000);
+  };
+  try {
+    return await new Promise<number>((resolve, reject) => {
+      worker.once('message', (result: BackupWorkerResult) => {
+        if ('error' in result) reject(Error(result.error)); else resolve(result.revision);
+      });
+      worker.once('error', () => reject(Error('PROJECT_BACKUP_WORKER_FAILED')));
+      worker.once('exit', () => reject(signal?.aborted ? signal.reason : Error('PROJECT_BACKUP_WORKER_EXITED')));
+      signal?.addEventListener('abort', cancel, { once: true });
+    });
+  } finally {
+    signal?.removeEventListener('abort', cancel);
+    clearTimeout(deadline);
+    await worker.terminate();
+  }
+}
+
+/** Apply a revision with the caller's transaction. Only changed blobs are read. */
+export async function writeProjectBackup(client: PoolClient, input: ProjectUpload, snapshot: ProjectSnapshot, signal: AbortSignal) {
+  const files = snapshot.files;
+  await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', [input.project.id]);
+  const existing = await client.query('SELECT owner_id,revision,fingerprint FROM csd_backup.projects WHERE id=$1 FOR UPDATE', [input.project.id]);
+  const row = existing.rows[0];
+  if (row && row.owner_id !== input.ownerId) throw Error('PROJECT_ACCESS_DENIED');
+  if (row?.fingerprint === input.fingerprint) return Number(row.revision);
+  if (row && Number(row.revision) !== input.revision) {
+    throw Error('PROJECT_BACKUP_CONFLICT');
+  }
+  if (!row && input.revision !== 0) throw Error('PROJECT_BACKUP_CONFLICT');
+  const revision = input.revision + 1;
+  await client.query(`INSERT INTO csd_backup.projects(id,owner_id,name,avatar,created_at,updated_at,deleted_at,revision,fingerprint,source_directory,device_id)
+    VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)
+    ON CONFLICT(id) DO UPDATE SET name=excluded.name,avatar=excluded.avatar,updated_at=excluded.updated_at,deleted_at=excluded.deleted_at,
+      revision=excluded.revision,fingerprint=excluded.fingerprint,source_directory=excluded.source_directory,device_id=excluded.device_id,backed_up_at=now()`,
+    [input.project.id,input.ownerId,input.project.name,input.project.avatar,input.project.createdAt,input.project.updatedAt,input.deletedAt,revision,input.fingerprint,input.sourceDirectory,input.deviceId]);
+  const manifest = await client.query('SELECT path,sha256 FROM csd_backup.project_files WHERE project_id=$1', [input.project.id]);
+  const hashes = new Map(manifest.rows.map(row => [String(row.path), String(row.sha256)]));
+  const changedFiles = files.filter(file => hashes.get(file.path) !== file.sha256);
+  const paths = files.map(file => file.path);
+  await client.query('DELETE FROM csd_backup.project_files WHERE project_id=$1 AND NOT(path=ANY($2::text[]))', [input.project.id, paths]);
+  await client.query('DELETE FROM csd_backup.project_records WHERE project_id=$1 AND NOT(record_key=ANY($2::text[]))', [input.project.id, paths]);
+  for (const batch of backupBatches(changedFiles)) {
+    signal.throwIfAborted();
+    const blobs: (string | Buffer)[] = [input.project.id], records: string[] = [input.project.id];
+    const fileRows: string[] = [], recordRows: string[] = [];
+    for (const file of batch) {
+      const content = await readSnapshotFile(snapshot, file, signal);
+      const n = blobs.length;
+      blobs.push(file.path, file.category, file.sha256, content);
+      fileRows.push(`($1,$${n+1},$${n+2},$${n+3},$${n+4})`);
+      if (!file.path.endsWith('.json')) continue;
+      let payload: string;
+      try { payload = JSON.stringify(JSON.parse(content.toString('utf8'))); } catch { continue; }
+      const r = records.length;
+      records.push(file.category, file.path, payload);
+      recordRows.push(`($1,$${r+1},$${r+2},$${r+3}::jsonb)`);
+    }
+    await client.query(`INSERT INTO csd_backup.project_files(project_id,path,category,sha256,content) VALUES ${fileRows.join(',')}
+      ON CONFLICT(project_id,path) DO UPDATE SET category=excluded.category,sha256=excluded.sha256,content=excluded.content,updated_at=now()`, blobs);
+    if (recordRows.length) await client.query(`INSERT INTO csd_backup.project_records(project_id,kind,record_key,payload) VALUES ${recordRows.join(',')}
+      ON CONFLICT(project_id,kind,record_key) DO UPDATE SET payload=excluded.payload`, records);
+  }
+  const canonical = changedFiles.find(file => file.path === 'project-posts.sqlite');
+  if (canonical) {
+    signal.throwIfAborted();
+    const database = new DatabaseSync(safePath(snapshot.scratch, canonical.path), { readOnly: true, allowExtension: false });
+    try {
+      database.exec('PRAGMA trusted_schema=OFF; PRAGMA query_only=ON');
+      await client.query('DELETE FROM csd_backup.project_posts WHERE project_id=$1', [input.project.id]);
+      const posts = jsonRows(database.prepare('SELECT * FROM posts').iterate(), post => ({ ...post,
+        payload: JSON.parse(String(post.payload)), assessment: post.assessment ? JSON.parse(String(post.assessment)) : null }));
+      for (const batch of backupBatches(posts)) {
+        signal.throwIfAborted();
+        await client.query(`INSERT INTO csd_backup.project_posts(project_id,platform,root_id,first_run_id,first_seen_at,last_seen_at,payload,assessment)
+        SELECT $1,platform,root_id,first_run_id,first_seen_at,last_seen_at,payload,assessment
+        FROM jsonb_to_recordset($2::jsonb) AS p(platform text,root_id text,first_run_id text,first_seen_at timestamptz,last_seen_at timestamptz,payload jsonb,assessment jsonb)`,
+          [input.project.id, '[' + batch.map(row => row.json).join(',') + ']']);
+      }
+      const memberships = jsonRows(database.prepare('SELECT * FROM run_posts').iterate(), row => ({ ...row,
+        previously_collected: row.previously_collected === 1 }));
+      for (const batch of backupBatches(memberships)) {
+        signal.throwIfAborted();
+        await client.query(`INSERT INTO csd_backup.project_run_posts(project_id,run_id,platform,root_id,previously_collected)
+        SELECT $1,run_id,platform,root_id,previously_collected
+        FROM jsonb_to_recordset($2::jsonb) AS r(run_id text,platform text,root_id text,previously_collected boolean)`,
+          [input.project.id, '[' + batch.map(row => row.json).join(',') + ']']);
+      }
+    } finally { database.close(); }
+  }
+  return revision;
+}
+
+function* jsonRows(rows: Iterable<Record<string, unknown>>, convert: (row: Record<string, unknown>) => Record<string, unknown>) {
+  for (const row of rows) {
+    const json = JSON.stringify(convert(row));
+    yield { json, size: Buffer.byteLength(json) };
+  }
 }
