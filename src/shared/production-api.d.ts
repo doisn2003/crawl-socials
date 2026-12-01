@@ -90,7 +90,8 @@ export interface ProductionApi {
   geminiKey: { status(): Promise<GeminiKeyStatus>; save(input: { key: string }): Promise<GeminiKeyStatus>; remove(): Promise<GeminiKeyStatus>; };
   getState(): Promise<ProductionState>;
   saveConfig(input: UserConfig): Promise<UserConfig>;
-  login(input: { platform: Platform; profileId?: string; createNew?: boolean }): Promise<void>;
+  login(input: { platform: Platform; profileId?: string; createNew?: boolean; openAll?: boolean }): Promise<void>;
+  removeProfile(input: { profileId: string }): Promise<ProductionState>;
   prepareCampaign(): Promise<ProductionState>;
   continueCampaign(request: import('./semantic-intent.js').ContinueCampaignRequest): Promise<ProductionState>;
   updateCampaign(input: UpdateCampaignDraftRequest): Promise<ProductionState>;

@@ -224,6 +224,7 @@ async function bootstrap() {
       return { ...config, spendLimits: machineSpendLimits() };
     },
     'csd:login': value => service.login(value),
+    'csd:profile:remove': value => service.removeProfile(value),
     'csd:campaign:prepare': () => modelCommand(() => service.prepareCampaign()),
     'csd:campaign:continue': value => modelCommand(() => service.continueCampaign(value)),
     'csd:campaign:update': value => service.updateCampaign(value),

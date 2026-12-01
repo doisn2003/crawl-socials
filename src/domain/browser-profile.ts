@@ -12,13 +12,31 @@ export function displayProfileLabel(label: string): string {
   return label.replace(/^(?:CSD|TrendLink) (?=(?:Facebook|Threads)(?: \d+)?$)/, 'FindLink ');
 }
 
+export function isDefaultProfileLabel(label: string): boolean {
+  return /^(?:FindLink|CSD|TrendLink)\s+(?:Facebook|Threads|Instagram|TikTok|X|Reddit)(?:\s+\d+)?$/i.test(label.trim());
+}
+
+export function isPlaceholderProfileLabel(label: string): boolean {
+  return isDefaultProfileLabel(label) || /^(?:Facebook|Threads|Instagram|TikTok|X|Reddit)\s+#\d+$/i.test(label.trim());
+}
+
+function defaultLabelPlatform(label: string): BrowserProfile['platform'] | null {
+  const match = /^(?:FindLink|CSD|TrendLink)\s+(Facebook|Threads)(?:\s+\d+)?$/i.exec(label.trim());
+  if (!match) return null;
+  return match[1]!.toLowerCase() === 'threads' ? 'threads' : 'facebook';
+}
+
 /** Prefer an exact label so saved collector configs still select the same profile. */
 export function profilesByLabel<T extends BrowserProfile>(profiles: T[], label: unknown): T[] {
   if (typeof label !== 'string') return [];
   const exact = profiles.filter(profile => profile.label === label);
   if (exact.length) return exact;
   const displayLabel = displayProfileLabel(label);
-  return profiles.filter(profile => displayProfileLabel(profile.label) === displayLabel);
+  const byDisplay = profiles.filter(profile => displayProfileLabel(profile.label) === displayLabel);
+  if (byDisplay.length) return byDisplay;
+  const platform = defaultLabelPlatform(displayLabel);
+  if (!platform) return [];
+  return profiles.filter(profile => (profile.platform ?? 'facebook') === platform);
 }
 
 export function profileLabel(value: unknown): string {

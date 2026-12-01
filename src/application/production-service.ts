@@ -32,6 +32,7 @@ export interface ProductionHost {
   sessionStatus(id: string): Promise<boolean>;
   create(label: string, platform: Platform): Promise<BrowserProfile>;
   openLogin(id: string): Promise<void>;
+  removeProfile?(id: string): Promise<void>;
 }
 export interface CollectorInput {
   platform: Platform; profileId: string; config: Record<string, unknown>;
@@ -282,16 +283,32 @@ export function createProductionService(input: {
     }
     atomicJson(join(run.outputDirectory, 'results.json'), { run: { id: run.id, startedAt: run.startedAt, minimumPosts: run.minimumPosts, keywords: run.keywords }, ...data });
   }
+  function nextDefaultProfileLabel(list: BrowserProfile[], platform: Platform): string {
+    const base = platform === 'facebook' ? 'FindLink Facebook' : 'FindLink Threads';
+    const existing = new Set(
+      list.filter(p => (p.platform || 'facebook') === platform).map(p => displayProfileLabel(p.label)),
+    );
+    if (!existing.has(base)) return base;
+    for (let n = 2; ; n++) {
+      const candidate = `${base} ${n}`;
+      if (!existing.has(candidate)) return candidate;
+    }
+  }
   let accountCache: Account[] = [];
   async function accounts(): Promise<Account[]> {
     const list = await input.host.list();
-    accountCache = await Promise.all(list.map(async profile => {
+    const statuses = await Promise.all(list.map(async profile => {
       let authenticated = false, persistenceError = profile.persistenceError;
       try { authenticated = await input.host.sessionStatus(profile.id); }
       catch (error) { persistenceError = code(error); }
-      return { id: profile.id, label: displayProfileLabel(profile.label), platform: profile.platform || 'facebook', open: profile.open,
-        authenticated: authenticated && !persistenceError && !blockedProfiles.has(profile.id), persistenceError };
+      return { profile, authenticated, persistenceError };
     }));
+    const latest = statuses.some(item => item.authenticated) ? new Map((await input.host.list()).map(p => [p.id, p])) : null;
+    accountCache = statuses.map(({ profile, authenticated, persistenceError }) => {
+      const current = latest?.get(profile.id) ?? profile;
+      return { id: current.id, label: displayProfileLabel(current.label), platform: current.platform || 'facebook', open: current.open,
+        authenticated: authenticated && !persistenceError && !blockedProfiles.has(current.id), persistenceError };
+    });
     return structuredClone(accountCache);
   }
   async function getState(): Promise<ProductionState> {
@@ -701,17 +718,51 @@ export function createProductionService(input: {
       try {
       if (!value || typeof value !== 'object' || Array.isArray(value)) throw Error('LOGIN_INPUT_INVALID');
       const v = value as Record<string, unknown>;
-      if (!platformValue(v.platform) || !['platform', 'platform,profileId', 'createNew,platform'].includes(Object.keys(v).sort().join()) ||
-          (v.profileId !== undefined && !isBrowserProfileId(v.profileId)) || (v.createNew !== undefined && typeof v.createNew !== 'boolean')) throw Error('LOGIN_INPUT_INVALID');
+      const keys = Object.keys(v).sort().join();
+      if (!platformValue(v.platform) || !['platform', 'platform,profileId', 'createNew,platform', 'openAll,platform'].includes(keys) ||
+          (v.profileId !== undefined && !isBrowserProfileId(v.profileId)) ||
+          (v.createNew !== undefined && typeof v.createNew !== 'boolean') ||
+          (v.openAll !== undefined && typeof v.openAll !== 'boolean')) throw Error('LOGIN_INPUT_INVALID');
       const list = await input.host.list();
+      if (v.openAll === true) {
+        let profiles = list.filter(p => (p.platform || 'facebook') === v.platform);
+        if (!profiles.length) {
+          const created = await input.host.create(nextDefaultProfileLabel(list, v.platform), v.platform);
+          profiles = [{ ...created, open: false, persistenceError: null }];
+        }
+        for (const profile of profiles) blockedProfiles.delete(profile.id);
+        let openError: unknown = null;
+        try {
+          await Promise.all(profiles.map(profile => input.host.openLogin(profile.id)));
+        } catch (error) {
+          openError = error;
+        }
+        await accounts().catch(() => {});
+        if (openError) throw openError;
+        return;
+      }
       let profile = v.createNew === true ? undefined : v.profileId ? list.find(p => p.id === v.profileId) : list.find(p => (p.platform || 'facebook') === v.platform);
       if (v.profileId && (!profile || (profile.platform || 'facebook') !== v.platform)) throw Error('PROFILE_NOT_FOUND');
       if (!profile) {
-        const count = list.filter(p => (p.platform || 'facebook') === v.platform).length;
-        const created = await input.host.create((v.platform === 'facebook' ? 'FindLink Facebook' : 'FindLink Threads') + (count ? ' ' + (count + 1) : ''), v.platform);
+        const created = await input.host.create(nextDefaultProfileLabel(list, v.platform), v.platform);
         profile = { ...created, open: false, persistenceError: null };
       }
       blockedProfiles.delete(profile.id); await input.host.openLogin(profile.id); await accounts();
+      } finally { starting = false; }
+    },
+    async removeProfile(value: unknown): Promise<ProductionState> {
+      if (active(run) || starting || executing || preparingDraft) throw Error('COLLECTION_BUSY');
+      starting = true;
+      try {
+        if (!value || typeof value !== 'object' || Array.isArray(value) || Object.keys(value).join() !== 'profileId') throw Error('PROFILE_INPUT_INVALID');
+        const profileId = (value as { profileId: unknown }).profileId;
+        if (!isBrowserProfileId(profileId)) throw Error('PROFILE_INPUT_INVALID');
+        const list = await input.host.list();
+        if (!list.some(item => item.id === profileId)) throw Error('PROFILE_NOT_FOUND');
+        if (!input.host.removeProfile) throw Error('PROFILE_REMOVE_UNSUPPORTED');
+        blockedProfiles.delete(profileId);
+        await input.host.removeProfile(profileId);
+        return await getState();
       } finally { starting = false; }
     },
     async start(value: unknown) {

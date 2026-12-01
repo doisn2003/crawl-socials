@@ -21,6 +21,12 @@ test('profile repository serializes concurrent creation, keeps IDs, and does not
   assert.notEqual(created[0]!.id, created[1]!.id);
   const next = createBrowserProfiles(root); assert.deepEqual(await next.list(), created);
   assert.equal(created[0]!.accountBinding.status, 'UNVERIFIED');
+  const renamed = await next.rename(created[0]!.id, 'Nguyễn Văn A');
+  assert.equal(renamed.label, 'Nguyễn Văn A');
+  assert.equal((await next.get(created[0]!.id)).label, 'Nguyễn Văn A');
+  await next.remove(created[1]!.id);
+  assert.deepEqual((await next.list()).map(p => p.id), [created[0]!.id]);
+  await assert.rejects(next.remove(created[1]!.id), /PROFILE_NOT_FOUND/);
   await writeFile(join(root, 'browser-profiles.json'), 'broken');
   await assert.rejects(store.create('New'), /PROFILE_STORE_INVALID/);
   assert.equal(await readFile(join(root, 'browser-profiles.json'), 'utf8'), 'broken');

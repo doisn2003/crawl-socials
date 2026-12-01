@@ -33,6 +33,15 @@ export function createBrowserProfiles(directory: string): BrowserProfiles {
       throw new Error('PROFILE_STORE_INVALID');
     }
   }
+  async function write(profiles: BrowserProfile[]): Promise<void> {
+    await mkdir(directory, { recursive: true });
+    const temporary = file + '.' + randomUUID() + '.tmp';
+    try {
+      await writeFile(temporary, JSON.stringify({ version: 1, profiles }), { mode: 0o600, flag: 'wx', flush: true });
+      await rename(temporary, file);
+    } catch { throw new Error('PROFILE_SAVE_FAILED'); }
+    finally { await unlink(temporary).catch(() => {}); }
+  }
   return {
     list: () => serial(read),
     get: id => serial(async () => {
@@ -49,14 +58,27 @@ export function createBrowserProfiles(directory: string): BrowserProfiles {
       const item: BrowserProfile = { id: 'csd-' + randomUUID(), label, platform, createdAt: new Date().toISOString(),
         accountBinding: { status: 'UNVERIFIED', accountId: null, revision: 0 } };
       profiles.push(item);
-      await mkdir(directory, { recursive: true });
-      const temporary = file + '.' + randomUUID() + '.tmp';
-      try {
-        await writeFile(temporary, JSON.stringify({ version: 1, profiles }), { mode: 0o600, flag: 'wx', flush: true });
-        await rename(temporary, file);
-      } catch { throw new Error('PROFILE_SAVE_FAILED'); }
-      finally { await unlink(temporary).catch(() => {}); }
+      await write(profiles);
       return structuredClone(item);
+    }),
+    rename: (id, label) => serial(async () => {
+      if (!isBrowserProfileId(id)) throw new Error('PROFILE_INPUT_INVALID');
+      const nextLabel = profileLabel(label);
+      const profiles = await read();
+      const index = profiles.findIndex(item => item.id === id);
+      if (index < 0) throw new Error('PROFILE_NOT_FOUND');
+      const updated: BrowserProfile = { ...profiles[index]!, label: nextLabel };
+      profiles[index] = updated;
+      await write(profiles);
+      return structuredClone(updated);
+    }),
+    remove: id => serial(async () => {
+      if (!isBrowserProfileId(id)) throw new Error('PROFILE_INPUT_INVALID');
+      const profiles = await read();
+      const index = profiles.findIndex(item => item.id === id);
+      if (index < 0) throw new Error('PROFILE_NOT_FOUND');
+      profiles.splice(index, 1);
+      await write(profiles);
     }),
   };
 }
