@@ -586,7 +586,27 @@ function renderCollectionProgress(run: RunState) {
 }
 function renderRun() {
   const run = state?.run;
-  if (!run) { setError('run-error', ''); return; }
+  if (!run) {
+    lastRunKey = '';
+    setError('run-error', '');
+    const badge = element('run-badge');
+    delete badge.dataset.state;
+    badge.textContent = 'SẴN SÀNG';
+    setText('run-time', '');
+    element('collection-progress').hidden = true;
+    const progress = element('run-progress');
+    progress.hidden = true;
+    progress.replaceChildren();
+    setText('result-count', 'CHƯA CÓ DỮ LIỆU');
+    element('empty-result').hidden = false;
+    element('preview-wrapper').hidden = true;
+    setText('json-preview', '');
+    setText('preview-note', '');
+    setText('output-name', '');
+    element('output-name').removeAttribute('title');
+    renderOpportunities();
+    return;
+  }
   const failures = run.platforms.filter(platform => platform.state === 'FAILED').map(platform => platformNames[platform.platform] + ': ' + reasonText(platform.reason));
   const runError = run.platforms.some(platform => platform.reason === 'RESOURCE_MEMORY_WAIT') ? memoryPauseMessage
     : run.opportunity?.lastError ? reasonText(run.opportunity.lastError)
@@ -692,7 +712,15 @@ function renderOpportunities() {
     : scope === 'ALL' ? 'Tất cả bài đã thu, gồm cả bài chưa có kết luận.' : 'Tải nhóm bài ' + groupNames[scope].toLowerCase() + '.')
     + (opportunity.commentsPending !== undefined ? ' Bình luận khớp từ khóa nằm trong trang Matched Comments.' : '')
     + ' Bản tải về ghi loại cơ hội và ngày đăng khi có dữ liệu.' : 'Tải bài viết từ Facebook và Threads về một file Excel.');
-  if (!opportunity) return;
+  if (!opportunity) {
+    setText('opportunity-summary', '');
+    element('opportunity-pending-reasons').hidden = true;
+    setText('opportunity-pending-reasons', '');
+    element('opportunity-quality-rejections').hidden = true;
+    setText('opportunity-quality-rejections', '');
+    updatePostList('', []);
+    return;
+  }
   element('preview-wrapper').hidden = true; element('empty-result').hidden = true;
   const counts = opportunity.counts;
   setText('result-count', number(opportunity.targetCount ?? counts.suitable) + ' / ' + number(opportunity.totalTarget) + (opportunity.filterMode === 'OFF' ? ' BÀI CHƯA ĐÁNH GIÁ' : ' BÀI ĐƯỢC NHẬN'));

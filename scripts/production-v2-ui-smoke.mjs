@@ -223,6 +223,19 @@ contextBridge.exposeInMainWorld('csd',api);`);
       await until(() => exports.length === i + 1);
       assert.deepEqual(exports[i], { format: 'xlsx', ...(group === 'ALL' ? {} : { group }) });
     }
+    // Switching to an independent project with no run must clear all Step 3 results from the previous project.
+    state.run = null;
+    await refresh();
+    await until("document.getElementById('opportunity-results').hidden === true");
+    assert.equal(await run("document.getElementById('collection-progress').hidden"), true);
+    assert.equal(await run("document.getElementById('run-progress').hidden"), true);
+    assert.equal(await run("document.getElementById('run-progress').children.length"), 0);
+    assert.equal(await run("document.getElementById('opportunity-cards').querySelectorAll('article').length"), 0);
+    assert.equal(await run("document.getElementById('run-badge').textContent"), 'SẴN SÀNG');
+    assert.equal(await run("document.getElementById('result-count').textContent"), 'CHƯA CÓ DỮ LIỆU');
+    assert.equal(await run("document.getElementById('empty-result').hidden"), false);
+    assert.equal(await run("document.getElementById('preview-wrapper').hidden"), true);
+    assert.equal(await run("document.getElementById('output-name').textContent"), '');
     assert.equal(await run("document.querySelector('#collect-comments').disabled"), state.config.opportunity.filterMode === 'OFF');
     assert.deepEqual(errors, []); assert.equal(networkAttempts, 0);
     const report = { passed: true, actualRenderer: page, isolatedData: isolated, fourModeSlider: true, modePersistence: true, offBudgetZero: true,
