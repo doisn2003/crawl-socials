@@ -22,6 +22,7 @@ interface Entry {
   restoring: boolean; closing: boolean; removed: boolean; timer: ReturnType<typeof setTimeout> | null;
   saves: Promise<void>; persistenceError: string | null; cookieRevision: number;
   viewGeneration: number;
+  closedWorkers: number;
   onCookieChanged?: () => void;
   workers: Map<string, WindowSlot>;
 }
@@ -30,6 +31,7 @@ export function createBrowserHost(input: {
   manualLoginEnabled: boolean; fixtureOrigin?: string; hidden?: boolean; cookieSaveDelayMs?: number;
   backgroundThrottling?: boolean;
   policyDiagnostics?: PolicyDiagnostics;
+  onRendererGone?: (event: { profileId: string; workerId?: string; reason: string; exitCode: number }) => void;
   sessionForPartition?: (partition: string) => Session;
 }) {
   const policy = createBrowserPolicy(input);
@@ -83,7 +85,7 @@ export function createBrowserHost(input: {
     if (existing) return existing;
     const current = (input.sessionForPartition || session.fromPartition)('persist:csd-v1-' + profile.id);
     const entry: Entry = { policy, profile, session: current, view: null, window: null, restoring: true, closing: false, removed: false,
-      timer: null, saves: Promise.resolve(), persistenceError: null, cookieRevision: 0, viewGeneration: 0, workers: new Map() };
+      timer: null, saves: Promise.resolve(), persistenceError: null, cookieRevision: 0, viewGeneration: 0, closedWorkers: 0, workers: new Map() };
     current.setPermissionRequestHandler((contents, _permission, callback) => {
       record('PERMISSION_DENIED', { url: contents.isDestroyed() ? undefined : contents.getURL(), view: entry.viewGeneration }); callback(false);
     });
@@ -94,9 +96,19 @@ export function createBrowserHost(input: {
       const owner = [entry, ...entry.workers.values()].find(slot => !slot.closing && slot.view?.webContents.id === details.webContentsId);
       const context = !stopping && owner ? ownedRequestContext(owner.view?.webContents, details.webContentsId, details.resourceType) : undefined;
       const allow = policy.resourceAllowed(details.url, context);
-      if (!allow) blockedRequests++;
-      record(allow ? 'REQUEST_ALLOWED' : 'REQUEST_BLOCKED', { url: details.url, view: owner?.viewGeneration ?? 0, resourceType: details.resourceType });
-      callback({ cancel: !allow });
+      if (!allow) {
+        blockedRequests++;
+        record('REQUEST_BLOCKED', { url: details.url, view: owner?.viewGeneration ?? 0, resourceType: details.resourceType });
+        callback({ cancel: true });
+        return;
+      }
+      // Drop heavy media/font payloads in hidden offscreen collection views without marking them as policy violations.
+      if (!policy.fixtureOrigin && owner && !owner.closing && owner.view?.webContents.isOffscreen() && ['media', 'font'].includes(details.resourceType)) {
+        callback({ cancel: true });
+        return;
+      }
+      record('REQUEST_ALLOWED', { url: details.url, view: owner?.viewGeneration ?? 0, resourceType: details.resourceType });
+      callback({ cancel: false });
     });
     if (input.policyDiagnostics) {
       current.webRequest.onCompleted(details => record('RESOURCE_COMPLETED', { url: details.url,
@@ -214,7 +226,9 @@ export function createBrowserHost(input: {
     // Collection never reveals a social window, including an earlier login window.
     // Only an explicit login action may bring one onto the desktop.
     const visible = interactive && !input.hidden;
-    if (!visible && entry.window && !entry.window.isDestroyed()) {
+    if (workerId && !visible && entry.view && !entry.view.webContents.isDestroyed()) {
+      await closeEntry(entry);
+    } else if (!visible && entry.window && !entry.window.isDestroyed()) {
       entry.window.hide(); entry.window.setSkipTaskbar(true);
     }
     let slot: WindowSlot = entry;
@@ -278,12 +292,24 @@ export function createBrowserHost(input: {
       wc.on('did-finish-load', sync);
       wc.on('did-navigate-in-page', sync);
     }
+    wc.on('render-process-gone', (_event, details) => {
+      const wasClosing = slot.closing || stopping;
+      slot.closing = true;
+      record('RENDERER_GONE', { view: slot.viewGeneration });
+      if (!wasClosing && details.reason !== 'clean-exit') {
+        input.onRendererGone?.({
+          profileId: id,
+          ...(workerId ? { workerId } : {}),
+          reason: details.reason,
+          exitCode: details.exitCode,
+        });
+      }
+    });
     if (input.policyDiagnostics) {
       wc.on('did-start-navigation', event => record('NAVIGATION_STARTED', { url: event.url, view: slot.viewGeneration, resourceType: event.isMainFrame ? 'mainFrame' : 'subFrame' }));
       wc.on('did-navigate', (_event, url, statusCode) => record('NAVIGATION_COMMITTED', { url, view: slot.viewGeneration, resourceType: 'mainFrame', statusCode }));
       wc.on('did-finish-load', () => record('LOAD_FINISHED', { url: wc.getURL(), view: slot.viewGeneration, resourceType: 'mainFrame' }));
       wc.on('did-fail-load', (_event, errorCode, _description, url, mainFrame) => record('LOAD_FAILED', { url, view: slot.viewGeneration, errorCode, resourceType: mainFrame ? 'mainFrame' : 'subFrame' }));
-      wc.on('render-process-gone', () => record('RENDERER_GONE', { view: slot.viewGeneration }));
       wc.on('destroyed', () => record('VIEW_CLOSED', { view: slot.viewGeneration }));
     }
     wc.setWebRTCIPHandlingPolicy('disable_non_proxied_udp');
@@ -310,6 +336,10 @@ export function createBrowserHost(input: {
     if (!slot) return;
     if (entry.timer) { clearTimeout(entry.timer); entry.timer = null; }
     await destroySlot(slot);
+    if (workerId) {
+      entry.workers.delete(workerId);
+      entry.closedWorkers++;
+    }
     const anotherOpen = [entry, ...entry.workers.values()].some(other => other.view && !other.view.webContents.isDestroyed());
     if (!anotherOpen) await entry.session.closeAllConnections();
     await save(entry);
@@ -317,8 +347,11 @@ export function createBrowserHost(input: {
     // A sibling can legitimately change shared cookies while this slot closes.
     // The last slot/shutdown must establish a fully flushed snapshot.
     if (!anotherOpen && journal.dirty(entry.profile.id)) { entry.persistenceError = 'SESSION_SAVE_FAILED'; throw new Error('SESSION_SAVE_FAILED'); }
+    if (!anotherOpen && entry.closedWorkers >= 8) {
+      entry.closedWorkers = 0;
+      await entry.session.clearCache().catch(() => {});
+    }
     slot.closing = false;
-    if (workerId) entry.workers.delete(workerId);
   }
   function close(id: string, workerId?: string) { return serial(id, async () => { await input.profiles.get(id); const entry = entries.get(id); if (entry) await closeEntry(entry, workerId); }); }
   function observerTarget(id: string, workerId?: string) {

@@ -497,6 +497,8 @@ const reasonLabels: Record<string, string> = {
   RUN_DEADLINE: 'Đã hết thời gian thu thập.',
   DEADLINE: 'Đã hết thời gian thu thập.',
   NAVIGATION_TIMEOUT: 'Trang mạng xã hội tải quá lâu.',
+  RENDERER_OOM: 'Trình duyệt tìm kiếm tạm thiếu bộ nhớ. Dữ liệu đã tìm được vẫn được lưu; đóng bớt ứng dụng rồi chọn Tiếp tục.',
+  RENDERER_CRASHED: 'Cửa sổ tìm kiếm bị gián đoạn bất ngờ. Dữ liệu đã tìm được vẫn được lưu; bạn có thể chọn Tiếp tục.',
   AUTHENTICATION_REQUIRED: 'Cần đăng nhập lại tài khoản.',
   LOGIN_REQUIRED: 'Cần đăng nhập lại tài khoản.',
   APP_SHUTDOWN: 'Ứng dụng đã đóng trong khi thu thập.',

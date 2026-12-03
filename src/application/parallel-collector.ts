@@ -6,6 +6,7 @@ import { atomicJson } from '../infrastructure/config/user-config.js';
 import { createFacebookCollectorStore } from '../infrastructure/browser/facebook-collector-store.js';
 import { createThreadsCollectorStore } from '../infrastructure/browser/threads-collector-store.js';
 import { runQueryCollectors } from './query-collector.js';
+import type { createWindowScheduler } from './window-scheduler.js';
 
 const safeCode = (e: unknown) => e instanceof Error && /^[A-Z][A-Z0-9_]{1,100}$/.test(e.message) ? e.message : 'COLLECTOR_WORKER_FAILED';
 const completed = new Set(['QUERY_BUDGET_COMPLETE', 'SOURCE_EXHAUSTED', 'NO_PROGRESS', 'REPLAY_BUDGET_REACHED']);
@@ -13,14 +14,32 @@ const completed = new Set(['QUERY_BUDGET_COMPLETE', 'SOURCE_EXHAUSTED', 'NO_PROG
 /** Stable round-robin keyword lanes keep each collector's proven frontier and parser.
  * Only this coordinator writes the aggregate store. Child checkpoints/observers never share a file or webContents. */
 export async function runParallelCollectors(input: CollectorInput,
-  collectWorker: (input: CollectorInput, workerId: string | null) => Promise<CollectorReceipt>): Promise<CollectorReceipt> {
-  if (input.config.queryTaskPolicy === 'PER_QUERY_V1') return runQueryCollectors(input, collectWorker);
+  collectWorker: (input: CollectorInput, workerId: string | null) => Promise<CollectorReceipt>,
+  windows?: ReturnType<typeof createWindowScheduler>): Promise<CollectorReceipt> {
+  if (input.config.queryTaskPolicy === 'PER_QUERY_V1') return runQueryCollectors(input, collectWorker, windows);
   const workers = input.config.parallelWorkers ?? 1;
   if (!Number.isSafeInteger(workers) || Number(workers) < 1 || Number(workers) > 3) throw Error('COLLECTOR_WORKERS_INVALID');
   const queries = input.config.queries as string[];
   if (!Array.isArray(queries) || !queries.length || queries.some(q => typeof q !== 'string' || !q.trim())) throw Error('CONFIG_INVALID');
   // Existing saved runs without parallelWorkers continue through the original path.
-  if (workers === 1 || queries.length === 1) return collectWorker(input, null);
+  if (workers === 1 || queries.length === 1) {
+    if (!windows) return collectWorker(input, null);
+    let lease: Awaited<ReturnType<typeof windows.acquire>> | undefined;
+    try {
+      lease = await windows.acquire(input.platform, false, () => input.shouldStop(), input.profileId);
+      return await collectWorker({
+        ...input,
+        collectionLimitReason: () => input.collectionLimitReason?.() ?? (lease!.shouldYield() ? 'RESOURCE_YIELD' : null),
+      }, null);
+    } catch (error) {
+      const reason = safeCode(error);
+      if (reason === 'RESOURCE_MEMORY_WAIT' || reason === 'USER_STOP') {
+        const store = input.platform === 'facebook' ? createFacebookCollectorStore(String(input.config.output)) : createThreadsCollectorStore(String(input.config.output));
+        return { stop_reason: reason, summary: store.export(), session_flush: 'OK' };
+      }
+      throw error;
+    } finally { lease?.release(); }
+  }
   const count = Math.min(Number(workers), queries.length), output = String(input.config.output), runId = String(input.config.runId);
   const directory = join(output, 'runs', runId), manifestFile = join(directory, 'manifest.json');
   mkdirSync(directory, { recursive: true });
@@ -55,10 +74,14 @@ export async function runParallelCollectors(input: CollectorInput,
     const config = { ...input.config, parallelWorkers: 1, runId: runId + '-w' + status.worker,
       output: join(output, 'workers', 'worker-' + status.worker), queries: queries.filter((_, i) => i % count === index) };
     status.state = 'RUNNING'; progress();
+    let lease: Awaited<ReturnType<NonNullable<typeof windows>['acquire']>> | undefined;
     try {
+      if (windows) {
+        lease = await windows.acquire(input.platform, false, () => input.shouldStop() || stoppedReason !== null, input.profileId);
+      }
       const receipt = await collectWorker({ ...input, config,
         shouldStop: () => input.shouldStop() || stoppedReason !== null,
-        collectionLimitReason: limitReason,
+        collectionLimitReason: () => limitReason() ?? (lease?.shouldYield() ? 'RESOURCE_YIELD' : null),
         onRecords(rows, provenance) {
           const work = ingestion.then(async () => {
             // Ingest all observations, including changed text/comments on a known ID.
@@ -83,8 +106,15 @@ export async function runParallelCollectors(input: CollectorInput,
       if (!completed.has(receipt.stop_reason) && receipt.stop_reason !== 'TARGET_REACHED') stoppedReason ??= receipt.stop_reason;
       if (receipt.session_flush && receipt.session_flush !== 'OK') { status.state = 'FAILED'; stoppedReason = 'SESSION_SAVE_FAILED'; }
       return receipt;
-    } catch (error) { status.state = 'FAILED'; status.reason = safeCode(error); stoppedReason ??= status.reason; throw error; }
-    finally { progress(); }
+    } catch (error) {
+      const reason = safeCode(error);
+      if (reason === 'RESOURCE_MEMORY_WAIT' || reason === 'USER_STOP') {
+        status.state = 'STOPPED'; status.reason = reason; stoppedReason ??= reason;
+        return { stop_reason: reason, summary: { unique: 0 } };
+      }
+      status.state = 'FAILED'; status.reason = reason; stoppedReason ??= status.reason; throw error;
+    }
+    finally { lease?.release(); progress(); }
   }));
   await ingestion;
   const failed = outcomes.find(outcome => outcome.status === 'rejected');

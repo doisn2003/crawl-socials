@@ -49,12 +49,23 @@ export async function runFacebookCollector({config,host,profileId,onProgress=()=
  check();
  const profile=(await host.list()).find(p=>p.id===profileId&&p.platform!=='threads');
  if(!profile||profile.persistenceError)throw new Error('PROFILE_SELECTION_REQUIRED');
- let wc,manager,onRequest,profileClosed=false;
+ let wc,manager,onRequest,onRendererGone,profileClosed=false,rendererReject=null;
+ const rendererGone=new Promise((_resolve,reject)=>{rendererReject=reject;});
+ rendererGone.catch(()=>{});
+ const timedWithRenderer=(work,ms,code)=>Promise.race([timed(work,ms,code),rendererGone]);
  try {
  await host.open(profile.id);const target=host.observerTarget(profile.id);
  if(!target)throw new Error('PROFILE_UNAVAILABLE');
  wc=target.contents;
- const execute=script=>timed(wc.executeJavaScript(script),15000,'RENDERER_TIMEOUT');
+ onRendererGone=(_e,details)=>{
+  if(closing||details?.reason==='clean-exit')return;
+  const reason=details?.reason==='oom'?'RENDERER_OOM':'RENDERER_CRASHED';
+  stopReason=reason;
+  event({event:'RENDERER_GONE',stop_reason:reason,reason:details?.reason??'unknown',exit_code:details?.exitCode??null});
+  rendererReject?.(new Error(reason));
+ };
+ wc.on?.('render-process-gone',onRendererGone);
+ const execute=script=>timedWithRenderer(wc.executeJavaScript(script),15000,'RENDERER_TIMEOUT');
  wc.setBackgroundThrottling(false);
  manager=createResponseObserverManager({resolveOwned:createOwnedObserverResolver(host),urlAllowed:url=>{try{const u=new URL(url);return u.origin==='https://www.facebook.com'&&u.pathname.startsWith('/api/graphql/');}catch{return false;}},resourceTypes:['XHR','Fetch'],mimeTypes:['application/json','text/plain','text/html','text/javascript'],limits:{maxBodyBytes:8*1024*1024,maxBufferedBytes:32*1024*1024,maxTotalCapturedBytes:64*1024*1024,maxPendingRequests:100,maxResults:100,maxCapturedResponses:150,maxRunMs:60000,requestTimeoutMs:30000,commandTimeoutMs:5000}});
  const current=()=>{const t=host.observerTarget(profile.id);if(!t||t.webContentsId!==target.webContentsId||t.viewGeneration!==target.viewGeneration)throw new Error('OWNER_CHANGED');};
@@ -125,6 +136,7 @@ export async function runFacebookCollector({config,host,profileId,onProgress=()=
   const objects=strings.flatMap(s=>{try{return [JSON.parse(s)];}catch{return [];}});await persist(objects,'EMBEDDED_DOCUMENT_JSON',digest,null);
  }
  async function drain(finish=false){
+  if(['RENDERER_OOM','RENDERER_CRASHED'].includes(stopReason)||wc.isDestroyed())return;
   // Normal pages need a persistence barrier, not an idle social feed.
   // Handoff freezes only NEW requests; all previously admitted bodies still drain.
   if(finish){captureAdmission=false;observer?.pauseRequests?.();}
@@ -137,7 +149,7 @@ export async function runFacebookCollector({config,host,profileId,onProgress=()=
   }
   throw new Error('CAPTURE_DRAIN_TIMEOUT');
  }
- async function close(){closing=true;activeQuery=null;manager.stopAll();if(!wc.isDestroyed())wc.debugger.removeListener('message',onRequest);await timed(Promise.allSettled([...readers,...pending.values()]),12000,'CAPTURE_DRAIN_TIMEOUT');await timed(host.close(profile.id),60000,'SESSION_FLUSH_TIMEOUT');profileClosed=true;}
+ async function close(){closing=true;activeQuery=null;manager.stopAll();if(!wc.isDestroyed()){wc.debugger.removeListener('message',onRequest);if(onRendererGone)wc.removeListener?.('render-process-gone',onRendererGone);}await timed(Promise.allSettled([...readers,...pending.values()]),12000,'CAPTURE_DRAIN_TIMEOUT');await timed(host.close(profile.id),60000,'SESSION_FLUSH_TIMEOUT');profileClosed=true;}
  const started=Date.now();
  try{
   event({event:'START',run_id:config.runId,resumed:initialRunRecords>0,existing_records:store.count,code_hashes:{entry:hash(readFileSync(new URL(import.meta.url))),parser:hash(readFileSync(new URL('../dist/infrastructure/browser/facebook-search-embedded-parser.js',import.meta.url))),store:hash(readFileSync(new URL('../dist/infrastructure/browser/facebook-collector-store.js',import.meta.url)))}});
@@ -148,7 +160,7 @@ export async function runFacebookCollector({config,host,profileId,onProgress=()=
    if(!slice.allowed){event({event:slice.reason??'REPLAY_BUDGET_REACHED',query_index:qi,replay_depth:slice.replayDepth});continue;}
    diagnostics=createDiscoveryDiagnostics();lastDiagnosis=null;lastGeometry=null;activeQuery=config.queries[qi];activeQueryIndex=qi;scrollIndex=0;lastHasNext=null;lastEmbeddedHash=null;await attach();
    const url=new URL('https://www.facebook.com/search/top');url.searchParams.set('q',activeQuery);url.searchParams.set('filters','eyJycF9hdXRob3I6MCI6IntcIm5hbWVcIjpcIm1lcmdlZF9wdWJsaWNfcG9zdHNcIixcImFyZ3NcIjpcIlwifSJ9');
-   event({event:'QUERY',query_index:qi,query:activeQuery});await timed(wc.loadURL(url.href),30000,'NAVIGATION_TIMEOUT');await sleep(config.settleMs);check();
+   event({event:'QUERY',query_index:qi,query:activeQuery});await timedWithRenderer(wc.loadURL(url.href),30000,'NAVIGATION_TIMEOUT');await sleep(config.settleMs);check();
    const before=await snapshot();event({event:'VIEW',query_index:qi,...before,mainText:undefined,alert:undefined});await embedded();
    let noProgress=slice.emptyPages??0,queryStop='PAGE_BUDGET_REACHED';
    for(let scroll=1;scroll<=slice.maxScroll;scroll++){
@@ -175,9 +187,9 @@ export async function runFacebookCollector({config,host,profileId,onProgress=()=
    if(newThisRun>=config.targetNewRecords&&qi>=Math.min(1,config.queries.length-1)){stopReason='TARGET_REACHED';break;}
   }
   stopReason??=frontier?.stopReason()??'QUERY_BUDGET_COMPLETE';
- }catch(e){stopReason=e.message;}
+ }catch(e){if(!['RENDERER_OOM','RENDERER_CRASHED'].includes(stopReason))stopReason=e.message;}
  finally{
-  try{await drain(true);}catch{stopReason='CAPTURE_DRAIN_TIMEOUT';}activeQuery=null;
+  if(!['RENDERER_OOM','RENDERER_CRASHED'].includes(stopReason)&&!wc.isDestroyed()){try{await drain(true);}catch{stopReason='CAPTURE_DRAIN_TIMEOUT';}}activeQuery=null;
   let sessionFlush='OK';try{await close();}catch(e){sessionFlush=e.message;}
   const summary=store.export();
   const receipt={run_id:config.runId,stop_reason:stopReason,new_this_run:newThisRun,elapsed_ms:Date.now()-Date.parse(manifest.started_at),invocation_ms:Date.now()-started,session_flush:sessionFlush,summary,operations:Object.fromEntries(operations),diagnostics:queryDiagnostics,checkpoint,platform_permission:'UNKNOWN',benchmark_pass:false};
@@ -186,7 +198,7 @@ export async function runFacebookCollector({config,host,profileId,onProgress=()=
  }
  } finally {
   closing=true;activeQuery=null;manager?.stopAll();
-  if(wc&&onRequest&&!wc.isDestroyed())wc.debugger.removeListener('message',onRequest);
+  if(wc&&!wc.isDestroyed()){if(onRequest)wc.debugger.removeListener('message',onRequest);if(onRendererGone)wc.removeListener?.('render-process-gone',onRendererGone);}
   if(!profileClosed)await timed(host.close(profile.id),60000,'SESSION_FLUSH_TIMEOUT');
  }
 }
