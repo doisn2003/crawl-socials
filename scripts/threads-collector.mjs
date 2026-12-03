@@ -14,12 +14,15 @@ import { createOwnedObserverResolver } from '../dist/infrastructure/browser/elec
 import { createResponseObserverManager } from '../dist/infrastructure/browser/response-observer.js';
 import { parseThreadsSearch } from '../dist/infrastructure/browser/threads-search-parser.js';
 import { createThreadsCollectorStore } from '../dist/infrastructure/browser/threads-collector-store.js';
+import { isWithinTimeRange } from '../dist/shared/time-range.js';
 const hash=v=>createHash('sha256').update(v).digest('hex');
 const arg=name=>{const i=process.argv.indexOf(name);return i<0?null:process.argv[i+1];};
 async function timed(work,ms,code){let timer;try{return await Promise.race([work,new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error(code)),ms);})]);}finally{clearTimeout(timer);}}
 const bounded=(n,min,max)=>Number.isSafeInteger(n)&&n>=min&&n<=max;
+const validIsoDate=v=>typeof v==='string'&&v.trim().length>0&&Number.isFinite(Date.parse(v));
 export async function runThreadsCollector({config,host,profileId,onProgress=()=>{},shouldStop=()=>false,resume=false,recoverStalled=true,onRecords=null,onQueryEnd=null,beforeNextPage=null,collectionLimitReason=null,continueQuerySlice=null}){
- if(!/^[a-z0-9][a-z0-9-]{2,80}$/.test(config.runId)||!Array.isArray(config.queries)||!config.queries.length||config.queries.length>240||config.queries.some(q=>typeof q!=='string'||!q.trim()||q.length>200)||!bounded(config.maxScrollsPerQuery,0,200)||!bounded(config.maxMinutes,1,1440)||!bounded(config.targetTotal,1,50000)||!bounded(config.settleMs,2000,15000)||(config.maxReplayPages!==undefined&&!bounded(config.maxReplayPages,1,2000))||(config.warmPageLimit!==undefined&&!bounded(config.warmPageLimit,1,200)))throw Error('CONFIG_INVALID');
+ if(!/^[a-z0-9][a-z0-9-]{2,80}$/.test(config.runId)||!Array.isArray(config.queries)||!config.queries.length||config.queries.length>240||config.queries.some(q=>typeof q!=='string'||!q.trim()||q.length>200)||!bounded(config.maxScrollsPerQuery,0,200)||!bounded(config.maxMinutes,1,1440)||!bounded(config.targetTotal,1,50000)||!bounded(config.settleMs,2000,15000)||(config.maxReplayPages!==undefined&&!bounded(config.maxReplayPages,1,2000))||(config.warmPageLimit!==undefined&&!bounded(config.warmPageLimit,1,200))||(config.publishedAfter!==undefined&&!validIsoDate(config.publishedAfter))||(config.publishedBefore!==undefined&&!validIsoDate(config.publishedBefore))||(config.publishedAfter!==undefined&&config.publishedBefore!==undefined&&Date.parse(config.publishedAfter)>Date.parse(config.publishedBefore)))throw Error('CONFIG_INVALID');
+ const timeWindow=config.publishedAfter||config.publishedBefore?{after:config.publishedAfter??null,before:config.publishedBefore??null}:null;
  const directory=resolve(config.output),rel=relative(resolve(process.cwd()),directory);
  if(!isAbsolute(config.output)||(rel!=='..'&&!rel.startsWith('..'+sep)&&!isAbsolute(rel)))throw Error('OUTPUT_MUST_BE_OUTSIDE_WORKSPACE');
  const runDirectory=join(directory,'runs',config.runId);mkdirSync(runDirectory,{recursive:true});
@@ -76,13 +79,20 @@ export async function runThreadsCollector({config,host,profileId,onProgress=()=>
   current();
   const parsed=parseThreadsSearch(objects,{query:active.query,mode:active.mode,collectedAt:new Date().toISOString(),method,includeContextCandidates:config.includeContextCandidates===true});
   if(!parsed.connections){if(info?.operation?.includes('Search')){diagnostics.add('unsupported_responses');}if(info?.operation?.includes('Search'))event({event:'SEARCH_SHAPE_UNSUPPORTED',operation:info.operation,root_keys:objects.map(o=>Object.keys(o?.data||{}))});return;}
+  let filteredOutOfTimeRange=0;
+  if(timeWindow){
+   const totalParsed=parsed.records.length;
+   parsed.records=parsed.records.filter(r=>isWithinTimeRange(r.published_at,timeWindow));
+   filteredOutOfTimeRange=totalParsed-parsed.records.length;
+   if(filteredOutOfTimeRange>0)diagnostics.add('filtered_out_of_time_range',filteredOutOfTimeRange);
+  }
   diagnostics.add('parsed_batches');diagnostics.add('parsed_records',parsed.records.length);
   if(method==='BROWSER_RESPONSE'||lastNext===null)lastNext=parsed.has_next_page;
   const batchId=`${config.runId}-${++checkpoint.batch_sequence}`;
   const provenance={run_id:config.runId,batch_id:batchId,query_index:jobIndex,scroll_index:scrollIndex,method,response_sha256:digest,operation:info?.operation??null,request_id:info?.id??null};
-  if(onRecords)await onRecords(parsed.records,{...provenance,platform:'threads',observed_at:new Date().toISOString()});
+  if(parsed.records.length&&onRecords)await onRecords(parsed.records,{...provenance,platform:'threads',observed_at:new Date().toISOString()});
   const saved=store.persist(parsed.records,provenance);diagnostics.add('new_roots',saved.new_records);checkpoint={...checkpoint,job_index:jobIndex};saveCheckpoint();
-  event({event:'BATCH',...provenance,...saved,has_next_page:parsed.has_next_page,skipped:parsed.skipped});
+  event({event:'BATCH',...provenance,...saved,filtered_out_of_time_range:filteredOutOfTimeRange,has_next_page:parsed.has_next_page,skipped:parsed.skipped});
   const s=await snapshot();
   appendFileSync(join(runDirectory,'verification.jsonl'),JSON.stringify({batch_id:batchId,dom_sha256:hash(s.text),permalink_matches:parsed.records.filter(r=>s.links.includes(r.post_url)).map(r=>r.post_id),text_prefix_matches:parsed.records.filter(r=>s.text.includes(r.text.slice(0,60))).map(r=>r.post_id)})+'\n',{flush:true});
  }

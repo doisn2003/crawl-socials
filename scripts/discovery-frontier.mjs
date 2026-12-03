@@ -10,7 +10,7 @@ export const DISCOVERY_RENDERING_REVISION = 'offscreen-rendering-v1';
 /** Counters explain a local lack of progress; they never assert network-wide exhaustion. */
 export function createDiscoveryDiagnostics() {
   const counts = { search_requests: 0, response_bodies: 0, parsed_batches: 0, parsed_records: 0, new_roots: 0,
-    unsupported_responses: 0, scrolls: 0, loading_waits: 0 };
+    filtered_out_of_time_range: 0, unsupported_responses: 0, scrolls: 0, loading_waits: 0 };
   return {
     add(key, value = 1) { if (!Object.hasOwn(counts, key) || !Number.isSafeInteger(value) || value < 0) throw Error('DISCOVERY_DIAGNOSTIC_INVALID'); counts[key] += value; },
     snapshot: () => ({ ...counts }),

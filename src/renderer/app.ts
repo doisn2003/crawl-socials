@@ -6,6 +6,7 @@ import { bindGeminiKeySettings } from './gemini-key-settings.js';
 import { modelPauseMessage } from '../shared/model-status.js';
 import { collectionResourceNotice, memoryPauseMessage } from '../shared/collection-resources.js';
 import { filterModeAtPercent, restoreFilterPercent, type FilterMode } from '../shared/filter-policy.js';
+import { DEFAULT_TIME_RANGE, formatTimeRangePreview, isCollectionTimeRange, timeRangeAtIndex, timeRangeIndex, type CollectionTimeRange } from '../shared/time-range.js';
 import { MAX_RESULT_TARGET, MAX_RAW_POSTS, MAX_SEARCH_QUERIES, DEFAULT_RAW_CAP, DEFAULT_RUN_BUDGET_USD, DEFAULT_USER_SPEND_LIMITS } from '../shared/collection-limits.js';
 import { planAndStart } from './start-workflow.js';
 import { bindProjectManager } from './project-manager.js';
@@ -27,16 +28,18 @@ const campaignPrompt = element<HTMLTextAreaElement>('campaign-prompt');
 const brandContext = element<HTMLTextAreaElement>('brand-context');
 const suitableTarget = element<HTMLInputElement>('suitable-target');
 const filterMode = element<HTMLInputElement>('filter-mode');
+const timeRangeInput = element<HTMLInputElement>('time-range');
 const languageScope = element<HTMLSelectElement>('content-language');
 const spendTotal = element<HTMLInputElement>('spend-total'), spendDaily = element<HTMLInputElement>('spend-daily');
 const currentFilter = (): FilterMode => filterModeAtPercent(filterMode.valueAsNumber);
+const currentTimeRange = (): CollectionTimeRange => timeRangeAtIndex(timeRangeInput.valueAsNumber);
 const filterModeLabels: Record<FilterMode, string> = {
   OFF: 'Off, Không lọc', CONSISTENT: 'Consistent, Lọc mở rộng', STANDARD: 'Standard, Lọc tiêu chuẩn', QUALITY: 'Quality, Lọc kỹ',
 };
 const rawCap = element<HTMLInputElement>('raw-cap');
 const modelBudget = element<HTMLInputElement>('model-budget');
 const collectComments = element<HTMLInputElement>('collect-comments');
-const intentInputs = [intentEnabled, campaignPrompt, brandContext, suitableTarget, filterMode, languageScope, rawCap, modelBudget, spendTotal, spendDaily, collectComments];
+const intentInputs = [intentEnabled, campaignPrompt, brandContext, suitableTarget, filterMode, timeRangeInput, languageScope, rawCap, modelBudget, spendTotal, spendDaily, collectComments];
 let resultGroup: 'SUITABLE' | 'NOT_SUITABLE' = 'SUITABLE';
 const startButton = element<HTMLButtonElement>('start');
 const stopButton = element<HTMLButtonElement>('stop');
@@ -156,6 +159,7 @@ function readConfig(): UserConfig {
       schemaVersion: 2 as const, opportunity: {
         enabled: true, filterMode: currentFilter(), prompt: campaignPrompt.value, brandContext: brandContext.value,
         languageScope: 'VIETNAMESE',
+        timeRange: currentTimeRange(),
         totalTarget: Number(suitableTarget.value),
         rawCap: Number(rawCap.value), budgetUsd: currentFilter() === 'OFF' ? 0 : Number(modelBudget.value), commentsEnabled: collectComments.checked,
       }
@@ -262,6 +266,18 @@ function updateControls() {
   element('filter-slider').style.setProperty('--filter-progress', `${percent}%`);
   element('filter-slider').style.setProperty('--filter-lightness', `${79 - percent * .35}%`);
   element('filter-bands').dataset.mode = mode;
+  const range = currentTimeRange();
+  const rangeIdx = timeRangeIndex(range);
+  const rangePercent = (rangeIdx / 6) * 100;
+  const rangePreview = formatTimeRangePreview(range);
+  timeRangeInput.setAttribute('aria-valuetext', rangePreview);
+  element('time-range-slider').style.setProperty('--time-progress', `${rangePercent}%`);
+  element('time-range-slider').style.setProperty('--time-lightness', `${79 - rangePercent * .28}%`);
+  element('time-range-labels').dataset.range = range;
+  setText('time-range-summary', rangePreview);
+  for (const button of document.querySelectorAll<HTMLButtonElement>('.time-range-stop')) {
+    button.disabled = !connected || running || commandPending;
+  }
   element('opportunity-config').hidden = !intentEnabled.checked;
   element('legacy-config').hidden = currentFilter() !== 'OFF';
   const reuse = element<HTMLSelectElement>('off-saved-queries');
@@ -757,6 +773,7 @@ function applyState(next: ProductionState, replaceConfig = false) {
     intentEnabled.checked = !!o?.enabled; campaignPrompt.value = o?.prompt || ''; brandContext.value = o?.brandContext || '';
     suitableTarget.value = String(o?.totalTarget || 1000);
     filterMode.value = String(restoreFilterPercent(next.config.filterPercent, o?.filterMode));
+    timeRangeInput.value = String(timeRangeIndex(o?.timeRange ?? DEFAULT_TIME_RANGE));
     languageScope.value = 'VIETNAMESE';
     intentEnabled.checked = true;
     spendTotal.value = String(next.config.spendLimits?.totalUsd ?? DEFAULT_USER_SPEND_LIMITS.totalUsd);
@@ -891,7 +908,16 @@ for (const input of [keywords, minimumPosts, performanceMode, ...intentInputs]) 
   input.addEventListener('input', configChanged);
   input.addEventListener('blur', () => { if (configDirty) void saveConfiguration(); });
 }
-for (const input of [filterMode, collectComments]) input.addEventListener('change', () => { if (configDirty) void saveConfiguration(); });
+for (const input of [filterMode, timeRangeInput, collectComments]) input.addEventListener('change', () => { if (configDirty) void saveConfiguration(); });
+for (const button of document.querySelectorAll<HTMLButtonElement>('.time-range-stop')) {
+  button.addEventListener('click', () => {
+    const value = button.dataset.timeRange;
+    if (!isCollectionTimeRange(value) || timeRangeInput.disabled) return;
+    timeRangeInput.value = String(timeRangeIndex(value));
+    configChanged();
+    void saveConfiguration();
+  });
+}
 element<HTMLSelectElement>('off-saved-queries').addEventListener('change', event => {
   const select = event.target as HTMLSelectElement, plan = savedQueryPlans().find(p => p.id === select.value);
   if (plan) { keywords.value = [...new Set(plan.queries)].join('\n'); configChanged(); void saveConfiguration(); }

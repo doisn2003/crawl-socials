@@ -15,13 +15,16 @@ import { createOwnedObserverResolver } from '../dist/infrastructure/browser/elec
 import { createResponseObserverManager } from '../dist/infrastructure/browser/response-observer.js';
 import { parseFacebookEmbeddedSearch } from '../dist/infrastructure/browser/facebook-search-embedded-parser.js';
 import { createFacebookCollectorStore } from '../dist/infrastructure/browser/facebook-collector-store.js';
+import { isWithinTimeRange } from '../dist/shared/time-range.js';
 
 const hash=v=>createHash('sha256').update(v).digest('hex');
 const arg=name=>{const i=process.argv.indexOf(name);return i<0?null:process.argv[i+1];};
 const bounded=(n,min,max)=>Number.isSafeInteger(n)&&n>=min&&n<=max;
+const validIsoDate=v=>typeof v==='string'&&v.trim().length>0&&Number.isFinite(Date.parse(v));
 async function timed(work,ms,code){let timer;try{return await Promise.race([work,new Promise((_,reject)=>{timer=setTimeout(()=>reject(new Error(code)),ms);})]);}finally{clearTimeout(timer);}}
 export async function runFacebookCollector({config,host,profileId,onProgress=()=>{},shouldStop=()=>false,resume=false,recoverStalled=true,onRecords=null,onQueryEnd=null,beforeNextPage=null,collectionLimitReason=null,continueQuerySlice=null}){
- if(!/^[a-z0-9][a-z0-9-]{2,80}$/.test(config.runId)||!Array.isArray(config.queries)||!config.queries.length||config.queries.length>240||config.queries.some(q=>typeof q!=='string'||!q.trim()||q.length>200)||!bounded(config.maxScrollsPerQuery,0,50)||!bounded(config.maxMinutes,1,1440)||!bounded(config.targetNewRecords,1,config.includeContextCandidates===true?50000:5000)||!bounded(config.settleMs,2000,15000)||(config.maxReplayPages!==undefined&&!bounded(config.maxReplayPages,1,2000))||(config.warmPageLimit!==undefined&&!bounded(config.warmPageLimit,1,200)))throw new Error('CONFIG_INVALID');
+ if(!/^[a-z0-9][a-z0-9-]{2,80}$/.test(config.runId)||!Array.isArray(config.queries)||!config.queries.length||config.queries.length>240||config.queries.some(q=>typeof q!=='string'||!q.trim()||q.length>200)||!bounded(config.maxScrollsPerQuery,0,50)||!bounded(config.maxMinutes,1,1440)||!bounded(config.targetNewRecords,1,config.includeContextCandidates===true?50000:5000)||!bounded(config.settleMs,2000,15000)||(config.maxReplayPages!==undefined&&!bounded(config.maxReplayPages,1,2000))||(config.warmPageLimit!==undefined&&!bounded(config.warmPageLimit,1,200))||(config.publishedAfter!==undefined&&!validIsoDate(config.publishedAfter))||(config.publishedBefore!==undefined&&!validIsoDate(config.publishedBefore))||(config.publishedAfter!==undefined&&config.publishedBefore!==undefined&&Date.parse(config.publishedAfter)>Date.parse(config.publishedBefore)))throw new Error('CONFIG_INVALID');
+ const timeWindow=config.publishedAfter||config.publishedBefore?{after:config.publishedAfter??null,before:config.publishedBefore??null}:null;
  const directory=resolve(config.output),rel=relative(resolve(process.cwd()),directory);
  if(!isAbsolute(config.output)||(rel!=='..'&&!rel.startsWith('..'+sep)&&!isAbsolute(rel)))throw new Error('OUTPUT_MUST_BE_OUTSIDE_WORKSPACE');
  const runDirectory=join(directory,'runs',config.runId);mkdirSync(runDirectory,{recursive:true});
@@ -77,15 +80,22 @@ export async function runFacebookCollector({config,host,profileId,onProgress=()=
   try{parsed=parseFacebookEmbeddedSearch(objects,{query:activeQuery,collectedAt:new Date().toISOString(),documentUrl:wc.getURL(),extractionMethod:method,includeContextCandidates:config.includeContextCandidates===true});}
   catch(e){diagnostics.add('unsupported_responses');event({event:'PARSER_REJECTED',method,code:e.message});return;}
   if(!parsed.connections){if(info?.operation?.includes('Search'))diagnostics.add('unsupported_responses');return;}
+  let filteredOutOfTimeRange=0;
+  if(timeWindow){
+   const totalParsed=parsed.records.length;
+   parsed.records=parsed.records.filter(r=>isWithinTimeRange(r.published_at,timeWindow));
+   filteredOutOfTimeRange=totalParsed-parsed.records.length;
+   if(filteredOutOfTimeRange>0)diagnostics.add('filtered_out_of_time_range',filteredOutOfTimeRange);
+  }
   diagnostics.add('parsed_batches');diagnostics.add('parsed_records',parsed.records.length);
   if(method==='BROWSER_RESPONSE'||lastHasNext===null)lastHasNext=parsed.has_next_page;
   for(const skipped of parsed.skipped)if(skipped.observed_post_url)appendFileSync(join(runDirectory,'parser-candidates.jsonl'),JSON.stringify({at:new Date().toISOString(),query:activeQuery,...skipped})+'\n',{flush:true});
   const batchId=`${config.runId}-${++checkpoint.batch_sequence}`;
   const provenance={run_id:config.runId,batch_id:batchId,query_index:activeQueryIndex,scroll_index:scrollIndex,method,response_sha256:responseHash,operation:info?.operation??null,transport_request_id:info?.id??null};
-  if(onRecords)await onRecords(parsed.records,{...provenance,platform:'facebook',observed_at:new Date().toISOString()});
+  if(parsed.records.length&&onRecords)await onRecords(parsed.records,{...provenance,platform:'facebook',observed_at:new Date().toISOString()});
   const saved=store.persist(parsed.records,provenance);newThisRun+=saved.new_records;diagnostics.add('new_roots',saved.new_records);
   checkpoint={...checkpoint,query_index:activeQueryIndex,scroll_index:scrollIndex};saveCheckpoint();
-  event({event:'BATCH',...provenance,...saved,has_next_page:parsed.has_next_page,skipped:parsed.skipped.map(s=>s.reason)});
+  event({event:'BATCH',...provenance,...saved,filtered_out_of_time_range:filteredOutOfTimeRange,has_next_page:parsed.has_next_page,skipped:parsed.skipped.map(s=>s.reason)});
   const s=await snapshot();const norm=v=>v.normalize('NFKD').replace(/[^\p{L}\p{N}]/gu,'').toLowerCase();
   const matches=parsed.records.filter(r=>{const prefix=norm(r.text).slice(0,40);return prefix.length>0&&norm(s.mainText).includes(prefix);}).map(r=>r.post_id);
   writeFileSync(join(runDirectory,batchId+'-verification.json'),JSON.stringify({batch_id:batchId,dom_text_sha256:hash(s.mainText),prefix_length:40,matched_ids:matches,parsed:parsed.records.length,source_method:method},null,2),{flush:true});
