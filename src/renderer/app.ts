@@ -6,6 +6,7 @@ import { bindGeminiKeySettings } from './gemini-key-settings.js';
 import { modelPauseMessage } from '../shared/model-status.js';
 import { collectionResourceNotice, memoryPauseMessage } from '../shared/collection-resources.js';
 import { filterModeAtPercent, restoreFilterPercent, type FilterMode } from '../shared/filter-policy.js';
+import { DEFAULT_TIME_RANGE, formatTimeRangePreview, isCollectionTimeRange, timeRangeAtIndex, timeRangeIndex, type CollectionTimeRange } from '../shared/time-range.js';
 import { MAX_RESULT_TARGET, MAX_RAW_POSTS, MAX_SEARCH_QUERIES, DEFAULT_RAW_CAP, DEFAULT_RUN_BUDGET_USD, DEFAULT_USER_SPEND_LIMITS } from '../shared/collection-limits.js';
 import { planAndStart } from './start-workflow.js';
 import { bindProjectManager } from './project-manager.js';
@@ -29,16 +30,18 @@ const campaignPrompt = element<HTMLTextAreaElement>('campaign-prompt');
 const brandContext = element<HTMLTextAreaElement>('brand-context');
 const suitableTarget = element<HTMLInputElement>('suitable-target');
 const filterMode = element<HTMLInputElement>('filter-mode');
+const timeRangeInput = element<HTMLInputElement>('time-range');
 const languageScope = element<HTMLSelectElement>('content-language');
 const spendTotal = element<HTMLInputElement>('spend-total'), spendDaily = element<HTMLInputElement>('spend-daily');
 const currentFilter = (): FilterMode => filterModeAtPercent(filterMode.valueAsNumber);
+const currentTimeRange = (): CollectionTimeRange => timeRangeAtIndex(timeRangeInput.valueAsNumber);
 const filterModeLabels: Record<FilterMode, string> = {
   OFF: 'Off, Không lọc', CONSISTENT: 'Consistent, Lọc mở rộng', STANDARD: 'Standard, Lọc tiêu chuẩn', QUALITY: 'Quality, Lọc kỹ',
 };
 const rawCap = element<HTMLInputElement>('raw-cap');
 const modelBudget = element<HTMLInputElement>('model-budget');
 const collectComments = element<HTMLInputElement>('collect-comments');
-const intentInputs = [intentEnabled, campaignPrompt, brandContext, suitableTarget, filterMode, languageScope, rawCap, modelBudget, spendTotal, spendDaily, collectComments];
+const intentInputs = [intentEnabled, campaignPrompt, brandContext, suitableTarget, filterMode, timeRangeInput, languageScope, rawCap, modelBudget, spendTotal, spendDaily, collectComments];
 let resultGroup: 'SUITABLE' | 'NOT_SUITABLE' = 'SUITABLE';
 const startButton = element<HTMLButtonElement>('start');
 const stopButton = element<HTMLButtonElement>('stop');
@@ -158,6 +161,7 @@ function readConfig(): UserConfig {
       schemaVersion: 2 as const, opportunity: {
         enabled: true, filterMode: currentFilter(), prompt: campaignPrompt.value, brandContext: brandContext.value,
         languageScope: 'VIETNAMESE',
+        timeRange: currentTimeRange(),
         totalTarget: Number(suitableTarget.value),
         rawCap: Number(rawCap.value), budgetUsd: currentFilter() === 'OFF' ? 0 : Number(modelBudget.value) / CREDITS_PER_USD, commentsEnabled: collectComments.checked,
       }
@@ -266,6 +270,18 @@ function updateControls() {
   element('filter-slider').style.setProperty('--filter-progress', `${percent}%`);
   element('filter-slider').style.setProperty('--filter-lightness', `${79 - percent * .35}%`);
   element('filter-bands').dataset.mode = mode;
+  const range = currentTimeRange();
+  const rangeIdx = timeRangeIndex(range);
+  const rangePercent = (rangeIdx / 6) * 100;
+  const rangePreview = formatTimeRangePreview(range);
+  timeRangeInput.setAttribute('aria-valuetext', rangePreview);
+  element('time-range-slider').style.setProperty('--time-progress', `${rangePercent}%`);
+  element('time-range-slider').style.setProperty('--time-lightness', `${79 - rangePercent * .28}%`);
+  element('time-range-labels').dataset.range = range;
+  setText('time-range-summary', rangePreview);
+  for (const button of document.querySelectorAll<HTMLButtonElement>('.time-range-stop')) {
+    button.disabled = !connected || running || commandPending;
+  }
   element('opportunity-config').hidden = !intentEnabled.checked;
   element('legacy-config').hidden = currentFilter() !== 'OFF';
   const reuse = element<HTMLSelectElement>('off-saved-queries');
@@ -574,7 +590,27 @@ function renderCollectionProgress(run: RunState) {
 }
 function renderRun() {
   const run = state?.run;
-  if (!run) { setError('run-error', ''); return; }
+  if (!run) {
+    lastRunKey = '';
+    setError('run-error', '');
+    const badge = element('run-badge');
+    delete badge.dataset.state;
+    badge.textContent = 'SẴN SÀNG';
+    setText('run-time', '');
+    element('collection-progress').hidden = true;
+    const progress = element('run-progress');
+    progress.hidden = true;
+    progress.replaceChildren();
+    setText('result-count', 'CHƯA CÓ DỮ LIỆU');
+    element('empty-result').hidden = false;
+    element('preview-wrapper').hidden = true;
+    setText('json-preview', '');
+    setText('preview-note', '');
+    setText('output-name', '');
+    element('output-name').removeAttribute('title');
+    renderOpportunities();
+    return;
+  }
   const failures = run.platforms.filter(platform => platform.state === 'FAILED').map(platform => platformNames[platform.platform] + ': ' + reasonText(platform.reason));
   const runError = run.platforms.some(platform => platform.reason === 'RESOURCE_MEMORY_WAIT') ? memoryPauseMessage
     : run.opportunity?.lastError ? reasonText(run.opportunity.lastError)
@@ -680,7 +716,15 @@ function renderOpportunities() {
     : scope === 'ALL' ? 'Tất cả bài đã thu, gồm cả bài chưa có kết luận.' : 'Tải nhóm bài ' + groupNames[scope].toLowerCase() + '.')
     + (opportunity.commentsPending !== undefined ? ' Bình luận khớp từ khóa nằm trong trang Matched Comments.' : '')
     + ' Bản tải về ghi loại cơ hội và ngày đăng khi có dữ liệu.' : 'Tải bài viết từ Facebook và Threads về một file Excel.');
-  if (!opportunity) return;
+  if (!opportunity) {
+    setText('opportunity-summary', '');
+    element('opportunity-pending-reasons').hidden = true;
+    setText('opportunity-pending-reasons', '');
+    element('opportunity-quality-rejections').hidden = true;
+    setText('opportunity-quality-rejections', '');
+    updatePostList('', []);
+    return;
+  }
   element('preview-wrapper').hidden = true; element('empty-result').hidden = true;
   const counts = opportunity.counts;
   setText('result-count', number(opportunity.targetCount ?? counts.suitable) + ' / ' + number(opportunity.totalTarget) + (opportunity.filterMode === 'OFF' ? ' BÀI CHƯA ĐÁNH GIÁ' : ' BÀI ĐƯỢC NHẬN'));
@@ -764,6 +808,7 @@ function applyState(next: ProductionState, replaceConfig = false) {
     intentEnabled.checked = !!o?.enabled; campaignPrompt.value = o?.prompt || ''; brandContext.value = o?.brandContext || '';
     suitableTarget.value = String(o?.totalTarget || 1000);
     filterMode.value = String(restoreFilterPercent(next.config.filterPercent, o?.filterMode));
+    timeRangeInput.value = String(timeRangeIndex(o?.timeRange ?? DEFAULT_TIME_RANGE));
     languageScope.value = 'VIETNAMESE';
     intentEnabled.checked = true;
     spendTotal.value = String((next.config.spendLimits?.totalUsd ?? DEFAULT_USER_SPEND_LIMITS.totalUsd) * CREDITS_PER_USD);
@@ -783,8 +828,13 @@ async function refresh() {
   refreshPending = true;
   const epoch = ++stateEpoch;
   try { const next = await window.csd.getState(); if (epoch === stateEpoch) applyState(next); }
-  catch {
-    if (epoch === stateEpoch) { connected = false; const notice = element('connection-error'), wasHidden = notice.hidden; if (notice.dataset.dismissed !== 'true') { notice.hidden = false; if (wasHidden) revealNotice(notice); } updateControls(); }
+  catch (error) {
+    if (epoch === stateEpoch) {
+      const msg = error instanceof Error ? error.message : String(error);
+      if (!/PROJECT_BUSY/.test(msg)) {
+        connected = false; const notice = element('connection-error'), wasHidden = notice.hidden; if (notice.dataset.dismissed !== 'true') { notice.hidden = false; if (wasHidden) revealNotice(notice); } updateControls();
+      }
+    }
   } finally { refreshPending = false; }
 }
 
@@ -899,7 +949,16 @@ for (const input of [keywords, minimumPosts, performanceMode, ...intentInputs]) 
   input.addEventListener('input', configChanged);
   input.addEventListener('blur', () => { if (configDirty) void saveConfiguration(); });
 }
-for (const input of [filterMode, collectComments]) input.addEventListener('change', () => { if (configDirty) void saveConfiguration(); });
+for (const input of [filterMode, timeRangeInput, collectComments]) input.addEventListener('change', () => { if (configDirty) void saveConfiguration(); });
+for (const button of document.querySelectorAll<HTMLButtonElement>('.time-range-stop')) {
+  button.addEventListener('click', () => {
+    const value = button.dataset.timeRange;
+    if (!isCollectionTimeRange(value) || timeRangeInput.disabled) return;
+    timeRangeInput.value = String(timeRangeIndex(value));
+    configChanged();
+    void saveConfiguration();
+  });
+}
 element<HTMLSelectElement>('off-saved-queries').addEventListener('change', event => {
   const select = event.target as HTMLSelectElement, plan = savedQueryPlans().find(p => p.id === select.value);
   if (plan) { keywords.value = [...new Set(plan.queries)].join('\n'); configChanged(); void saveConfiguration(); }

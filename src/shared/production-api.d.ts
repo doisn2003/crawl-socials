@@ -3,6 +3,8 @@ export interface OpportunityConfig {
   filterMode?: import('./filter-policy.js').FilterMode;
   /** Explicit collection setting; absent on historical configurations. */
   languageScope?: 'VIETNAMESE' | 'PROMPT';
+  /** Selective publication time range; absent on historical configurations (treated as ALL). */
+  timeRange?: import('./time-range.js').CollectionTimeRange;
   enabled: boolean; prompt: string; brandContext: string;
   totalTarget: number; threadsShare?: 0.7 | 0.8; rawCap: number; budgetUsd: number; commentsEnabled: boolean;
 }

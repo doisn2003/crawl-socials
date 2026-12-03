@@ -317,3 +317,34 @@ test('results snapshots skip working stores, and offline compaction keeps verifi
     assert.equal(readFileSync(join(compacted.previous, checkpoint)).length, 5 * 1024 * 1024);
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
+
+test('aborting a stalled remote sync unblocks select, update, and remove without deadlock', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'csd-project-abort-sync-'));
+  const cloud = memoryCloud();
+  let entered!: () => void;
+  const waitingInEnsureGuest = new Promise<void>(resolve => { entered = resolve; });
+  cloud.ensureGuest = async (_id, _secret, signal) => {
+    entered();
+    await new Promise<never>((_resolve, reject) => {
+      signal!.addEventListener('abort', () => reject(signal!.reason), { once: true });
+    });
+  };
+  const workspace = await createProjectWorkspace({ directory: root, backupStore: cloud });
+  try {
+    const firstId = workspace.state().activeProjectId;
+    await workspace.create({ name: 'Second project' });
+    const secondId = workspace.state().activeProjectId;
+    const controller = new AbortController();
+    const bg = workspace.sync({ signal: controller.signal });
+    await waitingInEnsureGuest;
+    const selectPromise = workspace.select({ id: firstId });
+    const updatePromise = workspace.update({ id: secondId, name: 'Renamed project' });
+    controller.abort(Error('PROJECT_BACKUP_CANCELLED'));
+    assert.equal((await bg).backup.status, 'PENDING');
+    assert.equal((await selectPromise).activeProjectId, firstId);
+    const updated = await updatePromise;
+    assert.equal(updated.projects.find(p => p.id === secondId)?.name, 'Renamed project');
+    const afterRemove = await workspace.remove({ id: secondId });
+    assert.equal(afterRemove.projects.length, 1);
+  } finally { await workspace.close(); rmSync(root, { recursive: true, force: true }); }
+});

@@ -3,6 +3,7 @@ import { join } from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 import { atomicJson, createUserConfigStore } from '../infrastructure/config/user-config.js';
 import { throughput } from '../shared/throughput.js';
+import { DEFAULT_TIME_RANGE, resolveTimeRangeWindow } from '../shared/time-range.js';
 import { displayProfileLabel, isBrowserProfileId } from '../domain/browser-profile.js';
 import type { BrowserProfile } from '../domain/browser-profile.js';
 import type { Account, OpportunityConfig, OpportunityCounts, OpportunityProgress, Platform, ProductionState, RetainedSourceCatalog, RunState, UserConfig } from '../shared/production-api.js';
@@ -462,7 +463,9 @@ export function createProductionService(input: {
     };
     try {
       const commentConfig = join(currentRun.outputDirectory, 'opportunity-config.json');
-      const enabled = !pipeline || !existsSync(commentConfig) || (JSON.parse(readFileSync(commentConfig, 'utf8')) as OpportunityConfig).commentsEnabled;
+      const savedOpportunity = existsSync(commentConfig) ? JSON.parse(readFileSync(commentConfig, 'utf8')) as OpportunityConfig : configStore.read().opportunity;
+      const enabled = !pipeline || !existsSync(commentConfig) || (savedOpportunity?.commentsEnabled ?? true);
+      const timeWindow = resolveTimeRangeWindow(savedOpportunity?.timeRange ?? DEFAULT_TIME_RANGE, new Date());
       const postOnly = pipeline?.campaign.filter_version?.startsWith('opportunity-posts-') ?? false;
       const commentsEnabled = enabled && !postOnly;
       const keywordCommentsEnabled = enabled && postOnly && !!input.withKeywordCommentWindow;
@@ -493,7 +496,8 @@ export function createProductionService(input: {
             ...(pipeline?.campaign.result_policy === 'GLOBAL_FIRST_QUALIFIED' ? { queryTaskPolicy: 'PER_QUERY_V1', windowMode: configStore.read().performance === 'FAST' ? 'ALL' : 'AUTO', warmPageLimit: 24, maxReplayPages: 400 } : {}),
             maxScrollsPerQuery: pipeline ? 20 : item.platform === 'facebook' ? 50 : 100, maxMinutes: pipeline?.campaign.budget.max_run_minutes ?? 720, settleMs: 3000,
             ...(pipeline ? { includeContextCandidates: true } : {}),
-            ...(item.platform === 'facebook' ? { targetNewRecords: rawTarget } : { targetTotal: rawTarget, modes: ['top', 'recent'], ...(pipeline ? { interleaveModes: true } : {}) }) };
+            ...(timeWindow ? { publishedAfter: timeWindow.after, publishedBefore: timeWindow.before } : {}),
+            ...(item.platform === 'facebook' ? { targetNewRecords: rawTarget } : { targetTotal: rawTarget, modes: timeWindow ? ['recent', 'top'] : ['top', 'recent'], ...(pipeline ? { interleaveModes: true } : {}) }) };
           let collectorResume = resume;
           if (pipeline && resume) {
             const attempt = prepareDiscoveryAttempt({ config, platform: item.platform, cumulativeRawCount: accountRows(item).length,

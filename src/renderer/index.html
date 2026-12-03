@@ -329,6 +329,25 @@
               <span class="metric-label">Số bài muốn nhận</span>
               <input id="suitable-target" type="number" min="1" max="5000" step="1" value="1000" disabled>
             </label>
+            <div class="metric-box metric-box-lavender time-range-card">
+              <div class="time-range-header">
+                <span class="metric-tag">🗓️ KHOẢNG THỜI GIAN</span>
+                <span id="time-range-summary" class="time-range-summary">Vô tận thời gian · Không giới hạn ngày đăng</span>
+              </div>
+              <div id="time-range-slider" class="time-range-slider">
+                <div class="filter-rail" aria-hidden="true"><div class="filter-fill"></div></div>
+                <input id="time-range" type="range" min="0" max="6" step="1" value="6" aria-label="Khoảng thời gian thu thập" disabled>
+              </div>
+              <div id="time-range-labels" class="time-range-labels" data-range="ALL">
+                <button type="button" class="time-range-stop" data-time-range="1W" disabled>1 tuần</button>
+                <button type="button" class="time-range-stop" data-time-range="1M" disabled>1 tháng</button>
+                <button type="button" class="time-range-stop" data-time-range="3M" disabled>3 tháng</button>
+                <button type="button" class="time-range-stop" data-time-range="6M" disabled>6 tháng</button>
+                <button type="button" class="time-range-stop" data-time-range="12M" disabled>12 tháng</button>
+                <button type="button" class="time-range-stop" data-time-range="24M" disabled>24 tháng</button>
+                <button type="button" class="time-range-stop" data-time-range="ALL" disabled>Vô tận</button>
+              </div>
+            </div>
             <button id="advanced-settings-toggle" type="button" class="settings-toggle secondary-button"
               aria-expanded="false" aria-controls="advanced-settings" aria-label="Cấu hình nâng cao" title="Cấu hình nâng cao">
               <svg class="icon" aria-hidden="true"><use href="#icon-settings" /></svg>
