@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join, dirname, resolve } from 'node:path';
 import { runParallelCollectors } from '../src/application/parallel-collector.js';
 import type { CollectorInput, CollectorReceipt } from '../src/application/production-service.js';
+import { createWindowScheduler } from '../src/application/window-scheduler.js';
 import { parseUserConfig } from '../src/infrastructure/config/user-config.js';
 
 function hold<T = void>() { let resolve!: (value: T) => void; const promise = new Promise<T>(r => { resolve = r; }); return { promise, resolve }; }
@@ -72,3 +73,20 @@ test('performance preference is optional for old configs and validated for new o
   assert.equal(parseUserConfig({ ...prior, performance: 'FAST' }).performance, 'FAST');
   assert.throws(() => parseUserConfig({ ...prior, performance: 'UNBOUNDED' }), /CONFIG_INVALID/);
 });
+
+test('parallel collector lanes respect shared RAM window scheduler under low memory', () => fixture(async input => {
+  const windows = createWindowScheduler({
+    staggerMs: 0,
+    sample: () => ({ freeBytes: 1532497920, totalBytes: 12674457600, cpuBusy: 0.1 }),
+  });
+  let active = 0, peak = 0;
+  const result = await runParallelCollectors(input, async () => {
+    peak = Math.max(peak, ++active);
+    await new Promise(resolve => setTimeout(resolve, 10));
+    active--;
+    return receipt;
+  }, windows);
+  assert.equal(peak, 1);
+  assert.equal(result.stop_reason, 'QUERY_BUDGET_COMPLETE');
+  assert.equal(windows.status().active, 0);
+}));

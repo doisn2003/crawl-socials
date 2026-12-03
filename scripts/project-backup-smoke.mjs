@@ -1,7 +1,7 @@
 // Opt-in PostgreSQL integration test. Uses generated accounts and isolated local data.
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Pool } from 'pg';
@@ -31,6 +31,9 @@ try {
   await first.update({ id: projectId, name: 'Backup integration test' });
   writeFileSync(join(first.activeDirectory(), 'fixture.json'), JSON.stringify({ prompt: 'piano' }));
   writeFileSync(join(first.activeDirectory(), 'latest-run.json'), JSON.stringify({ outputDirectory: first.activeDirectory() }));
+  const evidence = join(first.activeDirectory(), 'assessment-cache');
+  mkdirSync(evidence);
+  for (let number = 0; number < 130; number++) writeFileSync(join(evidence, number + '.json'), JSON.stringify({ number }));
   const posts = new ProjectPostStore(first.activeDirectory());
   posts.observe('run-1', 'facebook', 'post-A', { text: 'fixture' }, new Date().toISOString());
   posts.observe('run-2', 'facebook', 'post-A', { text: 'fixture' }, new Date().toISOString());
@@ -47,6 +50,7 @@ try {
   await second.select({ id: projectId });
   assert.deepEqual(JSON.parse(readFileSync(join(second.activeDirectory(), 'fixture.json'), 'utf8')),
     { prompt: 'piano' });
+  assert.deepEqual(JSON.parse(readFileSync(join(second.activeDirectory(), 'assessment-cache', '129.json'), 'utf8')), { number: 129 });
   assert.equal(JSON.parse(readFileSync(join(second.activeDirectory(), 'latest-run.json'), 'utf8')).outputDirectory, second.activeDirectory());
   const restored = new ProjectPostStore(second.activeDirectory());
   assert.equal(restored.count(), 1);

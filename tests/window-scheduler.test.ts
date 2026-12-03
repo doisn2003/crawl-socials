@@ -60,3 +60,88 @@ test('less than OS headroom plus one loading window cannot be admitted; one-minu
   await Promise.all([first, second]);
   assert.equal(windows.status().queued, 0); assert.equal(windows.status().active, 0);
 });
+
+test('warmup reservation prevents burst oversubscription before OS free memory reflects newly opened windows', async () => {
+  let clock = 10_000;
+  const windows = createWindowScheduler({
+    now: () => clock, staggerMs: 0, warmupMs: 15_000,
+    sample: () => ({ freeBytes: 3e9, totalBytes: 12e9, cpuBusy: 0.1 }),
+  });
+  let active = 0, peak = 0;
+  await Promise.all(Array.from({ length: 12 }, async (_, i) => {
+    const lease = await windows.acquire(i % 2 ? 'facebook' : 'threads', true, () => false, 'account-' + (i % 3));
+    peak = Math.max(peak, ++active);
+    await sleep(5);
+    active--;
+    lease.release();
+  }));
+  assert.ok(peak <= 3, `expected bounded peak <= 3, got ${peak}`);
+  assert.equal(windows.status().active, 0);
+  assert.equal(windows.status().queued, 0);
+});
+
+test('learned per-window renderer footprint lowers parallel capacity when real tabs use more RAM', async () => {
+  let clock = 10_000, rendererMemoryBytes = 0, rendererCount = 0;
+  const windows = createWindowScheduler({
+    now: () => clock, staggerMs: 0, warmupMs: 5_000,
+    sample: () => ({ freeBytes: 3e9, totalBytes: 12e9, cpuBusy: 0.1, rendererMemoryBytes, rendererCount }),
+  });
+  const first = await windows.acquire('facebook', true, () => false, 'p1');
+  clock += 6_000;
+  rendererCount = 2;
+  rendererMemoryBytes = 2 * 900 * 1024 * 1024;
+  const second = await windows.acquire('threads', true, () => false, 'p2');
+  const thirdPending = windows.acquire('facebook', true, () => false, 'p3');
+  let thirdAdmitted = false;
+  void thirdPending.then(() => { thirdAdmitted = true; });
+  await sleep(20);
+  assert.equal(thirdAdmitted, false, 'learned 900 MiB footprint must cap concurrency at 2 on 3 GB free');
+  first.release();
+  second.release();
+  const third = await thirdPending;
+  third.release();
+});
+
+test('RENDERER_OOM drops capacity to 1, signals excess windows to yield, and recovers after backoff', async () => {
+  let clock = 10_000;
+  const windows = createWindowScheduler({
+    now: () => clock, staggerMs: 0, rampIntervalMs: 8_000,
+    sample: () => ({ freeBytes: 12e9, totalBytes: 16e9, cpuBusy: 0.1 }),
+  });
+  const first = await windows.acquire('facebook', true, () => false, 'p1');
+  const second = await windows.acquire('threads', true, () => false, 'p2');
+  windows.reportPressure('RENDERER_OOM');
+  assert.equal(first.shouldYield(), false);
+  assert.equal(second.shouldYield(), true);
+  const queued = windows.acquire('facebook', true, () => false, 'p3');
+  let admitted = false;
+  void queued.then(() => { admitted = true; });
+  await sleep(20);
+  assert.equal(admitted, false, 'third window must stay blocked while 2 active exceed backoff cap');
+  second.release();
+  await sleep(20);
+  assert.equal(admitted, false, 'only 1 active window allowed during 60s OOM backoff even in ALL mode');
+  first.release();
+  const third = await queued;
+  assert.equal(windows.status().active, 1);
+  clock += 61_000;
+  const fourth = await windows.acquire('threads', true, () => false, 'p4');
+  assert.equal(windows.status().active, 2);
+  third.release();
+  fourth.release();
+});
+
+test('status reports NORMAL instead of SERIAL_MEMORY while parallel windows fill healthy RAM', async () => {
+  const windows = createWindowScheduler({
+    staggerMs: 0,
+    sample: () => ({ freeBytes: 3e9, totalBytes: 12e9, cpuBusy: 0.1 }),
+  });
+  const leases = await Promise.all([
+    windows.acquire('facebook', true, () => false, 'p1'),
+    windows.acquire('threads', true, () => false, 'p2'),
+    windows.acquire('facebook', true, () => false, 'p3'),
+  ]);
+  assert.equal(windows.status().active, 3);
+  assert.equal(windows.status().admission, 'NORMAL');
+  leases.forEach(l => l.release());
+});

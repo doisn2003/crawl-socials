@@ -95,7 +95,7 @@ export async function createProjectWorkspace(input: { directory: string; databas
   const fingerprint = (project: LocalProject, snapshot: ProjectSnapshot) => sha256(JSON.stringify({ name: project.name,
     avatar: project.avatar, deletedAt: project.deletedAt, files: snapshot.files.map(file => [file.path, file.sha256]) }));
   const captureHash = (project: LocalProject, full = false) =>
-    withProjectSnapshot(directory(project), async snapshot => fingerprint(project, snapshot), { full });
+    withProjectSnapshot(directory(project), async snapshot => fingerprint(project, snapshot), { full, ...(full ? {} : { cache: hashes }) });
   async function push(signal?: AbortSignal): Promise<void> {
     if (!remote || (input.localGuestOnly && !user)) return;
     signal?.throwIfAborted();

@@ -7,7 +7,7 @@ import { basename, dirname, join } from 'node:path';
 import { createProjectWorkspace } from '../infrastructure/projects/workspace.js';
 import { runtimePaths } from '../infrastructure/config/runtime-paths.js';
 import { createBrowserProfiles } from '../infrastructure/browser/profile-repository.js';
-import { sharedWindows } from '../application/window-scheduler.js';
+import { sampleResources, sharedWindows } from '../application/window-scheduler.js';
 import { createBrowserHost } from '../infrastructure/browser/browser-host.js';
 import { createElectronSecretStore } from '../infrastructure/secrets/electron-secret-store.js';
 import { createProductionService } from '../application/production-service.js';
@@ -63,9 +63,26 @@ async function bootstrap() {
   if (!app.requestSingleInstanceLock()) { app.quit(); return; }
   app.commandLine.appendSwitch('disable-background-networking');
   app.commandLine.appendSwitch('disable-backgrounding-occluded-windows');
+  app.commandLine.appendSwitch('disk-cache-size', String(64 * 1024 * 1024));
+  app.commandLine.appendSwitch('media-cache-size', String(16 * 1024 * 1024));
   let window: BrowserWindow | null = null;
   app.on('second-instance', () => { window?.restore(); window?.show(); window?.focus(); });
   await app.whenReady(); nativeTheme.themeSource = 'light';
+  sharedWindows.configureSampler(() => {
+    const base = sampleResources();
+    const tabMemory = app.getAppMetrics()
+      .filter(metric => metric.type === 'Tab')
+      .map(metric => metric.memory.workingSetSize * 1024)
+      .sort((a, b) => b - a);
+    const collectionTabs = tabMemory.slice(0, Math.max(0, tabMemory.length - 1));
+    return {
+      ...base,
+      ...(collectionTabs.length ? {
+        rendererMemoryBytes: collectionTabs.reduce((sum, bytes) => sum + bytes, 0),
+        rendererCount: collectionTabs.length,
+      } : {}),
+    };
+  });
   const release = commercialRelease ?? (developerOrigin ? { origin: developerOrigin } : null);
   const secrets = createElectronSecretStore(join(paths.userData, 'secrets'));
   const managed = release ? await createManagedClient({ release, secrets, development: !commercialRelease || commercialRelease.testOnly === true }) : null;
@@ -99,7 +116,8 @@ async function bootstrap() {
   };
   const profiles = createBrowserProfiles(join(paths.userData, 'data'));
   const browserHost = createBrowserHost({ profiles, secrets: createElectronSecretStore(join(paths.userData, 'secrets')),
-    journalDirectory: join(paths.userData, 'data', 'session-snapshots'), manualLoginEnabled: true, backgroundThrottling: false });
+    journalDirectory: join(paths.userData, 'data', 'session-snapshots'), manualLoginEnabled: true, backgroundThrottling: false,
+    onRendererGone: ({ reason }) => sharedWindows.reportPressure(reason === 'oom' ? 'RENDERER_OOM' : 'RENDERER_CRASHED') });
   let activeAccess: ReturnType<typeof createRunAccess> | undefined;
   const createService = (): ReturnType<typeof createProductionService> => {
     const projectId = projects.state().activeProjectId;
@@ -131,7 +149,7 @@ async function bootstrap() {
       const collect = runner[value.platform === 'facebook' ? 'runFacebookCollector' : 'runThreadsCollector'];
       if (!collect) throw Error('COLLECTOR_UNAVAILABLE');
       return runParallelCollectors(value, (worker, workerId) => collect({ ...worker,
-        host: workerId ? browserHost.forWorker(workerId) : browserHost }));
+        host: workerId ? browserHost.forWorker(workerId) : browserHost }), sharedWindows);
     },
     async collectConversation(value) {
       const moduleUrl = new URL('../collectors/conversation-collector.mjs', import.meta.url).href;
@@ -156,12 +174,14 @@ async function bootstrap() {
       } finally { try { await worker.close(profileId); } finally { lease.release(); } }
     },
     async withConversationWindow(profileId, work) {
-      if (!(await browserHost.sessionStatus(profileId))) throw Error('LOGIN_REQUIRED');
+      const profile = await profiles.get(profileId);
+      const lease = await sharedWindows.acquire(profile.platform || 'facebook', false, () => closing, profileId, true);
       try {
+        if (!(await browserHost.sessionStatus(profileId))) throw Error('LOGIN_REQUIRED');
         await browserHost.open(profileId);
         const target = browserHost.observerTarget(profileId); if (!target) throw Error('PROFILE_UNAVAILABLE');
         await work(target.contents);
-      } finally { await browserHost.close(profileId); }
+      } finally { try { await browserHost.close(profileId); } finally { lease.release(); } }
     } });
   };
   let service = createService();
@@ -335,6 +355,7 @@ async function bootstrap() {
       return { ...config, spendLimits: machineSpendLimits() };
     },
     'csd:login': value => service.login(value),
+    'csd:profile:remove': value => service.removeProfile(value),
     'csd:campaign:prepare': () => modelCommand(() => service.prepareCampaign()),
     'csd:campaign:continue': value => modelCommand(() => service.continueCampaign(value)),
     'csd:campaign:update': value => service.updateCampaign(value),

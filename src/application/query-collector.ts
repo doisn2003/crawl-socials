@@ -10,7 +10,7 @@ import { MAX_SEARCH_QUERIES } from '../shared/collection-limits.js';
 import { setTimeout as sleep } from 'node:timers/promises';
 type Task = { id: string; worker: number; query: string; state: string; reason: string | null; slices: number; newRecords: number; attempts: number;
   observed?: number; duplicates?: number; elapsedMs?: number; pages?: number; replayPages?: number; warmExtensions?: number;
-  stallRecoveries?: number; retryAt?: number | null; recoveryPending?: boolean; diagnostics?: unknown; };
+  stallRecoveries?: number; crashRecoveries?: number; retryAt?: number | null; recoveryPending?: boolean; diagnostics?: unknown; };
 const code = (e: unknown) => e instanceof Error && /^[A-Z][A-Z0-9_]{1,100}$/.test(e.message) ? e.message : 'QUERY_FAILED';
 // Keep aligned with discovery-frontier.mjs; this grants one recovery after the renderer fix, not a budget reset.
 const COLLECTOR_REVISION = 'offscreen-rendering-v1';
@@ -96,6 +96,17 @@ export async function runQueryCollectors(input: CollectorInput, collect: (input:
         // CPU pressure limits new admissions; a resumed window must reach new depth first.
         return freshPage || now() - taskStarted >= 120000;
       };
+      const handleRendererCrash = (crashReason: 'RENDERER_OOM' | 'RENDERER_CRASHED') => {
+        windows.reportPressure?.(crashReason);
+        task.reason = crashReason;
+        if ((task.crashRecoveries ?? 0) < 2 && !stopReason()) {
+          task.crashRecoveries = (task.crashRecoveries ?? 0) + 1;
+          task.retryAt = now() + (task.crashRecoveries === 1 ? 15000 : 30000);
+          task.state = 'COOLDOWN';
+        } else {
+          task.state = 'FAILED';
+        }
+      };
       try {
         lease = await windows.acquire(input.platform, input.config.windowMode === 'ALL', () => !!stopReason(), input.profileId);
         taskStarted = now();
@@ -135,6 +146,9 @@ export async function runQueryCollectors(input: CollectorInput, collect: (input:
           && frontier.some(job => job.state === 'STALLED');
         if (receipt.session_flush && receipt.session_flush !== 'OK') { task.state = 'FAILED'; task.reason = 'SESSION_SAVE_FAILED'; barrier = task.reason; }
         else if (receipt.stop_reason === 'ACCOUNT_BARRIER') { barrier = receipt.stop_reason; task.state = 'STOPPED'; }
+        else if (receipt.stop_reason === 'RENDERER_OOM' || receipt.stop_reason === 'RENDERER_CRASHED') {
+          handleRendererCrash(receipt.stop_reason);
+        }
         else if (stalled || receipt.stop_reason === 'NO_PROGRESS') {
           task.reason = 'NO_PROGRESS';
           if ((task.stallRecoveries ?? 0) < 2 && !stopReason()) {
@@ -150,9 +164,14 @@ export async function runQueryCollectors(input: CollectorInput, collect: (input:
           if (task.slices >= maxSlices) task.reason = 'REPLAY_BUDGET_REACHED';
         } else task.state = ['SOURCE_EXHAUSTED', 'NO_PROGRESS'].includes(receipt.stop_reason) ? 'COMPLETED' : 'STOPPED';
       } catch (error) {
-        if (code(error) === 'RESOURCE_MEMORY_WAIT') barrier ??= 'RESOURCE_MEMORY_WAIT';
-        task.reason = stopReason() ?? code(error);
-        task.state = ['USER_STOP', 'RUN_DEADLINE', 'INTENT_TARGET_REACHED', 'RAW_BUDGET_REACHED', 'RESOURCE_MEMORY_WAIT'].includes(task.reason) ? 'STOPPED' : 'FAILED';
+        const errCode = code(error);
+        if (errCode === 'RENDERER_OOM' || errCode === 'RENDERER_CRASHED') {
+          handleRendererCrash(errCode);
+        } else {
+          if (errCode === 'RESOURCE_MEMORY_WAIT') barrier ??= 'RESOURCE_MEMORY_WAIT';
+          task.reason = stopReason() ?? errCode;
+          task.state = ['USER_STOP', 'RUN_DEADLINE', 'INTENT_TARGET_REACHED', 'RAW_BUDGET_REACHED', 'RESOURCE_MEMORY_WAIT'].includes(task.reason) ? 'STOPPED' : 'FAILED';
+        }
       }
       finally { if (taskStarted) task.elapsedMs = (task.elapsedMs ?? 0) + now() - taskStarted; lease?.release(); publish(); }
     }));

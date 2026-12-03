@@ -799,7 +799,6 @@ h1 > span:first-of-type {
 .field select,
 .opportunity-limits input,
 .opportunity-limits select,
-.profile-field select,
 .campaign-planning .field input,
 .campaign-planning .field select,
 #campaign-dialogue textarea {
@@ -976,6 +975,8 @@ textarea::placeholder {
 }
 
 .account-card {
+  display: flex;
+  flex-direction: column;
   border-radius: 22px;
   padding: 22px;
   border: 2px solid #e9d5ff;
@@ -1092,24 +1093,94 @@ textarea::placeholder {
   margin: 12px 0 14px;
 }
 
-.account-options label {
+.account-option-row {
   display: flex;
-  gap: 10px;
+  gap: 8px;
   align-items: center;
-  padding: 10px 14px;
+  padding: 6px 10px 6px 14px;
   border-radius: 12px;
   background: #ffffff;
   border: 1px solid #f3e8ff;
-  font-size: 13px;
-  font-weight: 600;
-  color: #2a1829;
-  cursor: pointer;
 }
 
 .account-options input[type="checkbox"] {
   width: 17px;
   height: 17px;
   accent-color: #e11d48;
+  flex-shrink: 0;
+  cursor: pointer;
+}
+
+.account-name-button {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  background: transparent;
+  padding: 4px 6px;
+  border-radius: 8px;
+  text-align: left;
+  font-size: 13px;
+  font-weight: 700;
+  color: #2a1829;
+  cursor: pointer;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.account-name-button:hover:not(:disabled) {
+  background: #faf5ff;
+  color: #6b21a8;
+}
+
+.account-name-button:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.account-row-status {
+  flex-shrink: 0;
+  font-size: 11px;
+  font-weight: 600;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: #f3e8ff;
+  color: #6b21a8;
+}
+
+.account-row-status[data-error="true"] {
+  background: #ffe4e6;
+  color: #be123c;
+}
+
+.account-delete-button {
+  flex-shrink: 0;
+  width: 26px;
+  height: 26px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: #9ca3af;
+  font-size: 16px;
+  line-height: 1;
+  cursor: pointer;
+  display: grid;
+  place-items: center;
+}
+
+.account-delete-button:hover:not(:disabled) {
+  background: #ffe4e6;
+  color: #be123c;
+}
+
+.account-delete-button:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.add-account-button {
+  justify-self: start;
+  margin-top: 2px;
 }
 
 .login-button {
@@ -1121,6 +1192,10 @@ textarea::placeholder {
   font-size: 13px;
   font-weight: 700;
   box-shadow: 0 2px 8px rgba(147, 51, 234, 0.05);
+}
+
+.account-card .login-button {
+  margin-top: auto;
 }
 
 .account-card-facebook .login-button {

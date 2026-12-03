@@ -17,14 +17,19 @@ function profile(id: string, platform: Platform): BrowserProfile {
 }
 function hostWithProfiles(initial = [profile(fbId, 'facebook'), profile(threadId, 'threads')]) {
   const profiles = initial.slice(), authenticated = new Map(profiles.map(value => [value.id, true]));
-  const opened: string[] = [];
+  const opened: string[] = [], removed: string[] = [];
   const host: ProductionHost = {
     async list() { return profiles.map(value => ({ ...value, open: false, persistenceError: null })); },
     async sessionStatus(id) { return authenticated.get(id) === true; },
     async create(label, platform) { const value = { ...profile('csd-' + randomUUID(), platform), label }; profiles.push(value); return value; },
     async openLogin(id) { opened.push(id); },
+    async removeProfile(id) {
+      removed.push(id);
+      const index = profiles.findIndex(value => value.id === id);
+      if (index >= 0) profiles.splice(index, 1);
+    },
   };
-  return { host, profiles, authenticated, opened };
+  return { host, profiles, authenticated, opened, removed };
 }
 function deferred<T>() {
   let resolve!: (value: T) => void;
@@ -56,11 +61,47 @@ test('explicit add-account creates another isolated profile while ordinary login
   assert.deepEqual((await service.getState()).accounts.map(account => account.label), ['FindLink Facebook', 'FindLink Threads']);
   assert.equal(profilesByLabel(fixture.profiles, 'FindLink Facebook')[0]?.id, fbId);
   assert.equal(profilesByLabel(fixture.profiles, 'FindLink Threads')[0]?.id, threadId);
+  assert.equal(profilesByLabel([{ ...profile(fbId, 'facebook'), label: 'Nguyễn Văn A' }], 'FindLink Facebook')[0]?.id, fbId);
   await service.login({ platform: 'facebook' }); assert.equal(fixture.profiles.length, 2); assert.equal(fixture.opened.at(-1), fbId);
   await service.login({ platform: 'facebook', createNew: true });
   assert.equal(fixture.profiles.length, 3); assert.notEqual(fixture.opened.at(-1), fbId); assert.equal(fixture.profiles.at(-1)!.label, 'FindLink Facebook 2');
+  const secondFbId = fixture.profiles.at(-1)!.id;
   await service.login({ platform: 'facebook', profileId: fbId }); assert.equal(fixture.opened.at(-1), fbId);
+  fixture.opened.length = 0;
+  await service.login({ platform: 'facebook', openAll: true });
+  assert.deepEqual(fixture.opened.sort(), [fbId, secondFbId].sort());
+  const afterRemove = await service.removeProfile({ profileId: secondFbId });
+  assert.deepEqual(fixture.removed, [secondFbId]);
+  assert.equal(afterRemove.accounts.some(account => account.id === secondFbId), false);
+  await assert.rejects(service.removeProfile({ profileId: secondFbId }), /PROFILE_NOT_FOUND/);
+  await assert.rejects(service.removeProfile({ profileId: 'invalid' }), /PROFILE_INPUT_INVALID/);
   await assert.rejects(service.login({ platform: 'facebook', profileId: fbId, createNew: true }), /LOGIN_INPUT_INVALID/);
+
+  // Removing the first profile while #2 exists picks an unused label instead of duplicating #2.
+  await service.login({ platform: 'facebook', createNew: true });
+  const numberedFbId = fixture.profiles.at(-1)!.id;
+  assert.equal(fixture.profiles.at(-1)!.label, 'FindLink Facebook 2');
+  await service.removeProfile({ profileId: fbId });
+  await service.login({ platform: 'facebook', createNew: true });
+  assert.equal(fixture.profiles.at(-1)!.label, 'FindLink Facebook');
+  const firstReaddedId = fixture.profiles.at(-1)!.id;
+  await service.login({ platform: 'facebook', createNew: true });
+  assert.equal(fixture.profiles.at(-1)!.label, 'FindLink Facebook 3');
+  assert.equal(new Set([numberedFbId, firstReaddedId, fixture.profiles.at(-1)!.id]).size, 3);
+}));
+
+test('openAll on an empty platform creates its default profile and removeProfile rejects unsupported hosts', async () => temporary(async directory => {
+  const fixture = hostWithProfiles([]);
+  const service = createProductionService({ directory, version: 'test', host: fixture.host, collect: completed });
+  await service.login({ platform: 'threads', openAll: true });
+  assert.equal(fixture.profiles.length, 1);
+  assert.equal(fixture.profiles[0]!.platform, 'threads');
+  assert.equal(fixture.profiles[0]!.label, 'FindLink Threads');
+  assert.deepEqual(fixture.opened, [fixture.profiles[0]!.id]);
+
+  const { removeProfile: _omit, ...hostWithoutRemove } = fixture.host;
+  const unsupportedService = createProductionService({ directory, version: 'test', host: hostWithoutRemove, collect: completed });
+  await assert.rejects(unsupportedService.removeProfile({ profileId: fixture.profiles[0]!.id }), /PROFILE_REMOVE_UNSUPPORTED/);
 }));
 
 test('adding unsigned-in social profiles does not block consecutive searches on authenticated profiles', async () => temporary(async directory => {

@@ -44,6 +44,8 @@ Newly completed collection runs keep the result JSON and release their generated
 
 An existing project whose latest run is complete can be compacted while FindLink is closed. Run `node scripts/compact-project-data.mjs <absolute-project-data-directory>` after building. The migration verifies the result files before switching the active directory and preserves the original directory as a recovery checkpoint.
 
+Project changes and shutdown can interrupt a background backup. Shutdown makes a short final backup attempt after saving local state. Pending changes are retried on the next synchronization.
+
 Each remote update compares the last observed revision while holding a project advisory lock. An outdated device with divergent changes receives `PROJECT_BACKUP_CONFLICT`, preserving its local files. Explicit pull and account login restore only projects whose local content still matches the last synchronized snapshot. Remote reads verify the expected revision inside a repeatable-read transaction.
 
 Restore verifies every file hash, rejects path traversal, stages the complete directory and publishes it by rename. Operational run-state and collector output paths are rebased to the new computer, including each collector manifest's configuration hash. Recipes, import manifests, raw journals and evidence retain their exact bytes and hash identities. External retained-source directories require selection on the new machine. The prior local directory remains as a recovery checkpoint. A deletion uses a tombstone and removes the project from the active list while retaining its saved recovery files.

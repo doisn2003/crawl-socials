@@ -59,12 +59,13 @@ function memoryCloud(): ProjectBackupStore & { stored: Map<string, RemoteProject
         if (existing.fingerprint === input.fingerprint) return existing.revision;
         throw Error('PROJECT_BACKUP_CONFLICT');
       }
+      const saved: BackupFile[] = [];
+      for (const entry of snapshot.files) {
+        const { path, category, sha256 } = entry;
+        saved.push({ path, category, sha256, content: await readSnapshotFile(snapshot, entry) });
+      }
       stored.set(input.project.id, { ...input.project, ownerId: input.ownerId, revision: input.revision + 1,
         fingerprint: input.fingerprint, sourceDirectory: input.sourceDirectory, deletedAt: input.deletedAt });
-      const saved: BackupFile[] = [];
-      for (const { path, category, sha256, size } of snapshot.files) {
-        saved.push({ path, category, sha256, content: await readSnapshotFile(snapshot, { path, category, sha256, size }) });
-      }
       files.set(input.project.id, saved);
       return input.revision + 1;
     },
@@ -187,6 +188,49 @@ test('snapshot rejects traversal and corrupt files and excludes machine secrets'
     assert.throws(() => safePath(root, '../escape'), /PROJECT_BACKUP_PATH_INVALID/);
     await assert.rejects(restoreProject(join(root, 'restored'), root, [{ path: 'x', category: 'state', sha256: sha256('expected'), content: Buffer.from('wrong') }]), /PROJECT_BACKUP_CORRUPT/);
   } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('a backup manifest verifies each file when it is read for upload', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'csd-project-manifest-'));
+  try {
+    const file = join(root, 'evidence.jsonl');
+    writeFileSync(file, 'original');
+    await withProjectSnapshot(root, async snapshot => {
+      assert.deepEqual(snapshot.files, [{ path: 'evidence.jsonl', category: 'raw', size: 8, sha256: sha256('original') }]);
+      assert.equal((await readSnapshotFile(snapshot, snapshot.files[0]!)).toString(), 'original');
+      writeFileSync(file, 'modified');
+      await assert.rejects(readSnapshotFile(snapshot, snapshot.files[0]!), /PROJECT_BACKUP_BUSY/);
+    }, { full: true });
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('interrupting a background backup leaves local changes pending and retryable', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'csd-project-interrupt-'));
+  const cloud = memoryCloud();
+  const workspace = await createProjectWorkspace({ directory: root, backupStore: cloud });
+  try {
+    const id = workspace.state().activeProjectId;
+    await workspace.sync();
+    writeFileSync(join(workspace.activeDirectory(), 'user-config.json'), JSON.stringify({ saved: true }));
+    const upload = cloud.upload.bind(cloud);
+    let started!: () => void;
+    const uploading = new Promise<void>(resolve => { started = resolve; });
+    cloud.upload = async (_input, _snapshot, signal) => {
+      const cancelled = new Promise<never>((_resolve, reject) => signal!.addEventListener('abort', () => reject(signal!.reason), { once: true }));
+      started();
+      return cancelled;
+    };
+    const controller = new AbortController();
+    const background = workspace.sync({ signal: controller.signal });
+    await uploading;
+    controller.abort();
+    assert.equal((await background).backup.status, 'PENDING');
+    assert.equal(cloud.stored.get(id)?.revision, 1);
+    assert.equal(JSON.parse(readFileSync(join(workspace.activeDirectory(), 'user-config.json'), 'utf8')).saved, true);
+    cloud.upload = upload;
+    assert.equal((await workspace.sync()).backup.status, 'SYNCED');
+    assert.equal(cloud.stored.get(id)?.revision, 2);
+  } finally { await workspace.close(); rmSync(root, { recursive: true, force: true }); }
 });
 
 test('passwords use salted scrypt hashes with exact comparisons', () => {

@@ -46,12 +46,23 @@ export async function runThreadsCollector({config,host,profileId,onProgress=()=>
  check();
  const profile=(await host.list()).find(p=>p.id===profileId&&p.platform==='threads');
  if(!profile||profile.persistenceError)throw Error('PROFILE_SELECTION_REQUIRED');
- let wc,manager,onRequest,profileClosed=false;
+ let wc,manager,onRequest,onRendererGone,profileClosed=false,rendererReject=null;
+ const rendererGone=new Promise((_resolve,reject)=>{rendererReject=reject;});
+ rendererGone.catch(()=>{});
+ const timedWithRenderer=(work,ms,code)=>Promise.race([timed(work,ms,code),rendererGone]);
  try {
  await host.open(profile.id);const target=host.observerTarget(profile.id);
  if(!target)throw Error('PROFILE_UNAVAILABLE');
  wc=target.contents;wc.setBackgroundThrottling(false);
- const execute=script=>timed(wc.executeJavaScript(script),15000,'RENDERER_TIMEOUT');
+ onRendererGone=(_e,details)=>{
+  if(closing||details?.reason==='clean-exit')return;
+  const reason=details?.reason==='oom'?'RENDERER_OOM':'RENDERER_CRASHED';
+  stopReason=reason;
+  event({event:'RENDERER_GONE',stop_reason:reason,reason:details?.reason??'unknown',exit_code:details?.exitCode??null});
+  rendererReject?.(new Error(reason));
+ };
+ wc.on?.('render-process-gone',onRendererGone);
+ const execute=script=>timedWithRenderer(wc.executeJavaScript(script),15000,'RENDERER_TIMEOUT');
  manager=createResponseObserverManager({resolveOwned:createOwnedObserverResolver(host),urlAllowed:url=>{try{const u=new URL(url);return u.origin==='https://www.threads.com'&&u.pathname.includes('graphql');}catch{return false;}},resourceTypes:['XHR','Fetch'],mimeTypes:['application/json','text/plain','text/html','text/javascript'],limits:{maxBodyBytes:12*1024*1024,maxBufferedBytes:32*1024*1024,maxTotalCapturedBytes:96*1024*1024,maxPendingRequests:100,maxResults:100,maxCapturedResponses:200,maxRunMs:60000,requestTimeoutMs:30000,commandTimeoutMs:5000}});
  const current=()=>{const t=host.observerTarget(profile.id);if(!t||t.webContentsId!==target.webContentsId||t.viewGeneration!==target.viewGeneration)throw Error('OWNER_CHANGED');};
  async function snapshot(){
@@ -110,6 +121,7 @@ export async function runThreadsCollector({config,host,profileId,onProgress=()=>
  }
  async function embedded(){const strings=await execute(`(()=>{let n=0;const a=[];for(const s of document.querySelectorAll('script[type="application/json"]')){const t=s.textContent||'';n+=t.length;if(n>24000000||a.length>=200)throw Error('EMBEDDED_LIMIT');a.push(t);}return a;})()`);const digest=hash(strings.join('\n'));if(digest===lastEmbedded)return;lastEmbedded=digest;await persist(strings.flatMap(s=>{try{return[JSON.parse(s)];}catch{return[];}}),'EMBEDDED_DOCUMENT_JSON',digest,null);}
  async function drain(finish=false){
+  if(['RENDERER_OOM','RENDERER_CRASHED'].includes(stopReason)||wc.isDestroyed())return;
   // A page barrier waits for received bodies/persistence, not global network idle.
   // At a handoff, freeze NEW request admission and finish the finite admitted set.
   if(finish){captureAdmission=false;observer?.pauseRequests?.();}
@@ -131,7 +143,7 @@ export async function runThreadsCollector({config,host,profileId,onProgress=()=>
    if(!slice.allowed){event({event:slice.reason??'REPLAY_BUDGET_REACHED',job_index:ji,replay_depth:slice.replayDepth});continue;}
    diagnostics=createDiscoveryDiagnostics();lastDiagnosis=null;lastGeometry=null;active=jobs[ji];jobIndex=ji;epoch++;scrollIndex=0;lastNext=null;lastEmbedded=null;await attach();
    const url=new URL('https://www.threads.com/search');url.searchParams.set('q',active.query);url.searchParams.set('serp_type','default');if(active.mode==='recent')url.searchParams.set('filter','recent');
-   event({event:'QUERY',job_index:ji,...active});await timed(wc.loadURL(url.href),30000,'NAVIGATION_TIMEOUT');await sleep(config.settleMs);check();await snapshot();await embedded();let noProgress=slice.emptyPages??0,queryStop='PAGE_BUDGET_REACHED';
+   event({event:'QUERY',job_index:ji,...active});await timedWithRenderer(wc.loadURL(url.href),30000,'NAVIGATION_TIMEOUT');await sleep(config.settleMs);check();await snapshot();await embedded();let noProgress=slice.emptyPages??0,queryStop='PAGE_BUDGET_REACHED';
    for(let scroll=1;scroll<=slice.maxScroll;scroll++){
     check();if(beforeNextPage)await beforeNextPage();check();if(store.count>=config.targetTotal)break;if(lastNext===false){queryStop='NATIVE_END_OBSERVED';event({event:'SOURCE_EXHAUSTED',job_index:ji});break;}
     await attach();scrollIndex=scroll;const count=store.count,beforeDiagnostics=diagnostics.snapshot();diagnostics.add('scrolls');
@@ -151,9 +163,9 @@ export async function runThreadsCollector({config,host,profileId,onProgress=()=>
    if(store.count>=config.targetTotal&&ji>=config.queries.length-1){stopReason='TARGET_REACHED';break;}
   }
   stopReason??=frontier?.stopReason()??'QUERY_BUDGET_COMPLETE';
- }catch(e){stopReason=e.message;}
+ }catch(e){if(!['RENDERER_OOM','RENDERER_CRASHED'].includes(stopReason))stopReason=e.message;}
  finally{
-  try{await drain(true);}catch{stopReason='CAPTURE_DRAIN_TIMEOUT';}active=null;closing=true;manager.stopAll();if(!wc.isDestroyed())wc.debugger.removeListener('message',onRequest);let sessionFlush='OK';
+  if(!['RENDERER_OOM','RENDERER_CRASHED'].includes(stopReason)&&!wc.isDestroyed()){try{await drain(true);}catch{stopReason='CAPTURE_DRAIN_TIMEOUT';}}active=null;closing=true;manager.stopAll();if(!wc.isDestroyed()){wc.debugger.removeListener('message',onRequest);if(onRendererGone)wc.removeListener?.('render-process-gone',onRendererGone);}let sessionFlush='OK';
   try{await timed(Promise.allSettled([...readers,...pending.values()]),12000,'CAPTURE_DRAIN_TIMEOUT');await timed(host.close(profile.id),60000,'SESSION_FLUSH_TIMEOUT');profileClosed=true;}catch{sessionFlush='FAILED';}
   const receipt={run_id:config.runId,stop_reason:stopReason,new_this_run:store.records().filter(r=>r.first_observation.run_id===config.runId).length,new_this_invocation:store.count-initial,elapsed_ms:Date.now()-Date.parse(manifest.started_at),session_flush:sessionFlush,summary:store.export(),operations:Object.fromEntries(operations),diagnostics:queryDiagnostics,checkpoint,content_review:'NOT_REQUESTED'};
   writeFileSync(join(runDirectory,'receipt.json'),JSON.stringify(receipt,null,2),{flush:true});event({event:'STOP',...receipt});
@@ -161,7 +173,7 @@ export async function runThreadsCollector({config,host,profileId,onProgress=()=>
  }
  } finally {
   active=null;closing=true;manager?.stopAll();
-  if(wc&&onRequest&&!wc.isDestroyed())wc.debugger.removeListener('message',onRequest);
+  if(wc&&!wc.isDestroyed()){if(onRequest)wc.debugger.removeListener('message',onRequest);if(onRendererGone)wc.removeListener?.('render-process-gone',onRendererGone);}
   if(!profileClosed)await timed(host.close(profile.id),60000,'SESSION_FLUSH_TIMEOUT');
  }
 }

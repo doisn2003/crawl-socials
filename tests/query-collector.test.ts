@@ -303,3 +303,88 @@ test('invalid expansion remains visibly incomplete with bounded retries while ex
     assert.equal(expands,3);assert.equal(collects,4);assert.equal(result.stop_reason,'QUERY_BUDGET_COMPLETE');assert.equal(saved.expansionExhausted,false);assert.equal(saved.expansionDeferred,true);assert.equal(saved.expansionError,'QUERY_COVERAGE_INCOMPLETE');
   } finally {rmSync(root,{recursive:true,force:true});}
 });
+
+test('RENDERER_OOM triggers bounded cooldown recovery with pressure backoff without cancelling healthy siblings', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'csd-oom-recovery-'));
+  let clock = 10_000;
+  const attempts = new Map<string, number>();
+  const windows = createWindowScheduler({ now: () => clock, sample: () => ({ freeBytes: 12e9, totalBytes: 16e9, cpuBusy: 0 }), staggerMs: 0 });
+  try {
+    const result = await runQueryCollectors({
+      platform: 'facebook', profileId: 'fixture', shouldStop: () => false, onProgress() {},
+      config: { runId: 'oom-recovery', output: root, queries: ['recoverable', 'persistent-oom'], maxMinutes: 10, windowMode: 'ALL' },
+    }, async child => {
+      const q = (child.config.queries as string[])[0]!;
+      const count = (attempts.get(q) ?? 0) + 1;
+      attempts.set(q, count);
+      if (q === 'recoverable' && count === 1) return { stop_reason: 'RENDERER_OOM', summary: { unique: 0 }, session_flush: 'OK' };
+      if (q === 'persistent-oom') throw Error('RENDERER_OOM');
+      return { stop_reason: 'SOURCE_EXHAUSTED', summary: { unique: 0 }, session_flush: 'OK' };
+    }, windows, { now: () => clock, sleep: async ms => { assert.equal(windows.status().active, 0); clock += ms; } });
+    assert.equal(attempts.get('recoverable'), 2);
+    assert.equal(attempts.get('persistent-oom'), 3);
+    assert.equal(windows.status().automaticLimit, 1);
+    assert.equal(result.stop_reason, 'QUERY_WORKER_FAILED');
+    const saved = JSON.parse(readFileSync(join(root, 'runs/oom-recovery/query-tasks.json'), 'utf8'));
+    const okTask = saved.tasks.find((t: { query: string }) => t.query === 'recoverable');
+    const failTask = saved.tasks.find((t: { query: string }) => t.query === 'persistent-oom');
+    assert.equal(okTask.state, 'COMPLETED');
+    assert.equal(okTask.crashRecoveries, 1);
+    assert.equal(failTask.state, 'FAILED');
+    assert.equal(failTask.reason, 'RENDERER_OOM');
+    assert.equal(failTask.crashRecoveries, 2);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('RENDERER_CRASHED triggers bounded cooldown recovery and halves automatic concurrency limit', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'csd-crash-recovery-'));
+  let clock = 10_000;
+  const attempts = new Map<string, number>();
+  const windows = createWindowScheduler({
+    now: () => clock,
+    sample: () => ({ freeBytes: 12e9, totalBytes: 16e9, cpuBusy: 0 }),
+    staggerMs: 0,
+    rampIntervalMs: 1_000,
+  });
+  const warmA = await windows.acquire('facebook', false, () => false, 'p1');
+  const warmB = await windows.acquire('threads', false, () => false, 'p2');
+  clock += 2_000;
+  const warmC = await windows.acquire('facebook', false, () => false, 'p3');
+  clock += 2_000;
+  const warmD = await windows.acquire('threads', false, () => false, 'p4');
+  assert.equal(windows.status().automaticLimit, 4);
+  warmA.release();
+  warmB.release();
+  warmC.release();
+  warmD.release();
+  try {
+    let activeNow = 0;
+    let releaseBarrier!: () => void;
+    const allFourActive = new Promise<void>(resolve => { releaseBarrier = resolve; });
+    const result = await runQueryCollectors({
+      platform: 'threads', profileId: 'fixture', shouldStop: () => false, onProgress() {},
+      config: {
+        runId: 'crash-recovery', output: root,
+        queries: ['recoverable-crash', 'sibling-1', 'sibling-2', 'sibling-3'],
+        maxMinutes: 10, windowMode: 'ALL',
+      },
+    }, async child => {
+      const q = (child.config.queries as string[])[0]!;
+      const count = (attempts.get(q) ?? 0) + 1;
+      attempts.set(q, count);
+      if (count === 1) {
+        if (++activeNow === 4) releaseBarrier();
+        await allFourActive;
+        if (q === 'recoverable-crash') return { stop_reason: 'RENDERER_CRASHED', summary: { unique: 0 }, session_flush: 'OK' };
+      }
+      return { stop_reason: 'SOURCE_EXHAUSTED', summary: { unique: 0 }, session_flush: 'OK' };
+    }, windows, { now: () => clock, sleep: async ms => { assert.equal(windows.status().active, 0); clock += ms; } });
+    assert.equal(attempts.get('recoverable-crash'), 2);
+    assert.equal(windows.status().automaticLimit, 2);
+    assert.equal(result.stop_reason, 'SOURCE_EXHAUSTED');
+    const saved = JSON.parse(readFileSync(join(root, 'runs/crash-recovery/query-tasks.json'), 'utf8'));
+    const task = saved.tasks.find((t: { query: string }) => t.query === 'recoverable-crash');
+    assert.equal(task.state, 'COMPLETED');
+    assert.equal(task.crashRecoveries, 1);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});

@@ -1,4 +1,4 @@
-import type { Account, OpportunityPreview, Platform, PlatformRun, ProductionApi, ProductionState, RunState, UserConfig } from '../shared/production-api.js';
+import type { OpportunityPreview, Platform, PlatformRun, ProductionApi, ProductionState, RunState, UserConfig } from '../shared/production-api.js';
 import { bindLivePostList } from './live-post-list.js';
 import { allocatePlatformTargets } from '../shared/platform-targets.js';
 import { createCampaignPlanner } from './campaign-planner.js';
@@ -42,7 +42,6 @@ const intentInputs = [intentEnabled, campaignPrompt, brandContext, suitableTarge
 let resultGroup: 'SUITABLE' | 'NOT_SUITABLE' = 'SUITABLE';
 const startButton = element<HTMLButtonElement>('start');
 const stopButton = element<HTMLButtonElement>('stop');
-const selectedProfiles = new Map<Platform, string>();
 const selectedProfileIds = new Set<string>();
 const selectedSources = new Set<Platform>();
 const loginPending = new Set<Platform>();
@@ -182,9 +181,6 @@ function validateConfig(value: UserConfig): string {
   }
   return '';
 }
-function selectedAccount(platform: Platform): Account | undefined {
-  return state?.accounts.find(account => account.platform === platform && account.id === selectedProfiles.get(platform));
-}
 function selectableProfiles() {
   return (state?.accounts ?? []).filter(account => selectedSources.has(account.platform)
     && selectedProfileIds.has(account.id) && account.authenticated && !account.persistenceError)
@@ -223,6 +219,8 @@ function friendlyError(error: unknown, fallback: string): string {
     return 'AI chưa trả về kế hoạch hợp lệ. Bạn có thể thử lại; chi phí đã phát sinh vẫn được ghi nhận.';
   if (/AUTHENTICATION_REQUIRED|LOGIN_REQUIRED|NOT_AUTHENTICATED|PROFILE_NOT_AUTHENTICATED/.test(text))
     return 'Phiên đăng nhập chưa sẵn sàng hoặc đã hết hiệu lực. Hãy đăng nhập lại rồi chọn nguồn.';
+  if (/PROFILE_NOT_FOUND|PROFILE_INPUT_INVALID|PROFILE_REMOVE_UNSUPPORTED/.test(text))
+    return 'Không tìm thấy hoặc không thể thao tác với tài khoản đã chọn.';
   if (/SESSION_RECOVERY_REQUIRED|SESSION_SAVE_FAILED|PERSISTENCE/.test(text))
     return 'Không thể lưu hoặc khôi phục phiên tài khoản. Hãy đóng phiên rồi mở lại ứng dụng.';
   if (/RUN_ACTIVE|RUN_IN_PROGRESS|COLLECTOR_BUSY|COLLECTION_BUSY/.test(text))
@@ -298,11 +296,11 @@ function updateControls() {
   element<HTMLButtonElement>('resume').hidden = running || !state?.run?.opportunity || state.run.state === 'COMPLETED' || state.run.resultsOnly === true;
   element<HTMLButtonElement>('resume').disabled = !connected || running || commandPending || managedUi.blocked();
   for (const platform of platforms) {
-    const account = selectedAccount(platform);
+    const platformAccounts = state?.accounts.filter(account => account.platform === platform) || [];
+    const readyAccounts = platformAccounts.filter(account => account.authenticated && !account.persistenceError);
     const checkbox = element<HTMLInputElement>('select-' + platform);
-    checkbox.disabled = !connected || running || commandPending || loginPending.has(platform) || !account?.authenticated || !!account.persistenceError;
-    checkbox.checked = selectedSources.has(platform);
-    element<HTMLSelectElement>('profile-' + platform).disabled = !connected || running || commandPending || loginPending.has(platform);
+    checkbox.disabled = !connected || running || commandPending || loginPending.has(platform) || !readyAccounts.length;
+    checkbox.checked = readyAccounts.length > 0 && selectedSources.has(platform);
     element<HTMLButtonElement>('login-' + platform).disabled = !connected || running || commandPending || loginPending.has(platform);
     const card = document.querySelector<HTMLElement>('[data-platform="' + platform + '"]');
     if (card) card.dataset.selected = String(selectedSources.has(platform));
@@ -330,53 +328,148 @@ function savedQueryPlans() {
 }
 
 function renderAccounts() {
+  const validReadyIds = new Set((state?.accounts ?? [])
+    .filter(account => account.authenticated && !account.persistenceError)
+    .map(account => account.id));
+  for (const id of [...selectedProfileIds]) {
+    if (!validReadyIds.has(id)) selectedProfileIds.delete(id);
+  }
   for (const platform of platforms) {
     const accounts = state?.accounts.filter(account => account.platform === platform) || [];
-    let selected = accounts.find(account => account.id === selectedProfiles.get(platform));
-    if (!selected) {
-      selected = accounts.find(account => account.authenticated && !account.persistenceError) || accounts[0];
-      if (selected) selectedProfiles.set(platform, selected.id); else selectedProfiles.delete(platform);
-    }
-    if (!accounts.some(a => a.authenticated && !a.persistenceError && selectedProfileIds.has(a.id))) selectedSources.delete(platform);
-    const selector = element<HTMLSelectElement>('profile-' + platform);
-    const optionsKey = JSON.stringify(accounts.map(account => [account.id, account.label]));
-    if (selector.dataset.options !== optionsKey) {
-      selector.replaceChildren(...accounts.map(account => {
-        const option = document.createElement('option'); option.value = account.id; option.textContent = account.label; return option;
-      }));
-      selector.dataset.options = optionsKey;
-    }
-    selector.value = selected?.id || '';
-    element('profile-field-' + platform).hidden = accounts.length < 2;
+    const readyAccounts = accounts.filter(account => account.authenticated && !account.persistenceError);
+    const erroredAccounts = accounts.filter(account => !!account.persistenceError);
+    const openingAccount = accounts.some(account => account.open);
+    if (readyAccounts.some(account => selectedProfileIds.has(account.id))) selectedSources.add(platform);
+    else selectedSources.delete(platform);
+
     let list = document.getElementById('accounts-list-' + platform);
-    if (!list) { list = document.createElement('div'); list.id = 'accounts-list-' + platform; list.className = 'account-options'; element('account-detail-' + platform).after(list); }
-    const accountKey = JSON.stringify([accounts.map(a => [a.id, a.label, a.authenticated, a.persistenceError, selectedProfileIds.has(a.id)]), active(), commandPending]);
+    if (!list) {
+      list = document.createElement('div');
+      list.id = 'accounts-list-' + platform;
+      list.className = 'account-options';
+      element('account-detail-' + platform).after(list);
+    }
+    const busy = active() || commandPending || loginPending.has(platform);
+    const accountKey = JSON.stringify([accounts.map(a => [a.id, a.label, a.authenticated, a.open, a.persistenceError, selectedProfileIds.has(a.id)]), busy]);
     if (list.dataset.key !== accountKey) {
       list.dataset.key = accountKey;
       list.replaceChildren(...accounts.map(account => {
-        const label = document.createElement('label'), box = document.createElement('input'); box.type = 'checkbox'; box.checked = selectedProfileIds.has(account.id);
-        box.disabled = active() || commandPending || !account.authenticated || !!account.persistenceError;
-        box.addEventListener('change', () => { pendingStart = null; if (box.checked) { selectedProfileIds.add(account.id); selectedSources.add(platform); }
-          else { selectedProfileIds.delete(account.id); if (!accounts.some(a => selectedProfileIds.has(a.id))) selectedSources.delete(platform); } updateControls(); });
-        label.append(box, document.createTextNode(account.label)); return label;
+        const row = document.createElement('div');
+        row.className = 'account-option-row';
+        row.dataset.authenticated = String(account.authenticated && !account.persistenceError);
+
+        const box = document.createElement('input');
+        box.type = 'checkbox';
+        box.className = 'account-checkbox';
+        box.checked = selectedProfileIds.has(account.id);
+        box.disabled = busy || !account.authenticated || !!account.persistenceError;
+        box.setAttribute('aria-label', 'Chọn ' + account.label);
+        box.addEventListener('change', () => {
+          pendingStart = null;
+          if (box.checked) {
+            selectedProfileIds.add(account.id);
+            selectedSources.add(platform);
+          } else {
+            selectedProfileIds.delete(account.id);
+            if (!accounts.some(a => selectedProfileIds.has(a.id))) selectedSources.delete(platform);
+          }
+          updateControls();
+        });
+
+        const openBtn = document.createElement('button');
+        openBtn.type = 'button';
+        openBtn.className = 'account-name-button';
+        openBtn.textContent = account.label;
+        openBtn.title = 'Mở cửa sổ ' + account.label;
+        openBtn.disabled = busy;
+        openBtn.addEventListener('click', () => {
+          if (loginPending.has(platform) || active() || commandPending) return;
+          loginPending.add(platform);
+          setError('account-error', '');
+          renderAccounts();
+          updateControls();
+          void window.csd.login({ platform, profileId: account.id })
+            .then(() => refresh())
+            .catch(error => setError('account-error', friendlyError(error, 'Chưa mở được cửa sổ tài khoản. Hãy thử lại.')))
+            .finally(() => { loginPending.delete(platform); renderAccounts(); updateControls(); });
+        });
+
+        row.append(box, openBtn);
+
+        const rowNote = account.persistenceError ? 'Lỗi phiên'
+          : !account.authenticated ? (account.open ? 'Đang mở' : 'Chưa đăng nhập')
+          : account.open ? 'Đang mở' : '';
+        if (rowNote) {
+          const note = document.createElement('span');
+          note.className = 'account-row-status';
+          note.dataset.error = String(!!account.persistenceError);
+          note.textContent = rowNote;
+          row.append(note);
+        }
+
+        const delBtn = document.createElement('button');
+        delBtn.type = 'button';
+        delBtn.className = 'account-delete-button';
+        delBtn.textContent = '×';
+        delBtn.title = 'Xóa tài khoản ' + account.label;
+        delBtn.setAttribute('aria-label', 'Xóa tài khoản ' + account.label);
+        delBtn.disabled = busy;
+        delBtn.addEventListener('click', () => {
+          if (commandPending || active() || loginPending.has(platform)) return;
+          commandPending = true;
+          pendingStart = null;
+          setError('account-error', '');
+          renderAccounts();
+          updateControls();
+          void window.csd.removeProfile({ profileId: account.id })
+            .then(next => {
+              selectedProfileIds.delete(account.id);
+              stateEpoch++;
+              applyState(next);
+              operation('Đã xóa và đăng xuất tài khoản ' + account.label + '.');
+            })
+            .catch(error => setError('account-error', friendlyError(error, 'Chưa xóa được tài khoản. Hãy thử lại.')))
+            .finally(() => { commandPending = false; renderAccounts(); updateControls(); });
+        });
+        row.append(delBtn);
+
+        return row;
       }));
-      const add = document.createElement('button'); add.type = 'button'; add.className = 'text-button'; add.textContent = '+ Thêm tài khoản'; add.disabled = active() || commandPending;
-      add.addEventListener('click', () => { if (loginPending.has(platform)) return; loginPending.add(platform); updateControls();
-        void window.csd.login({ platform, createNew: true }).then(() => refresh()).catch(error => operation(friendlyError(error, 'Chưa mở được tài khoản mới.'), true))
-          .finally(() => { loginPending.delete(platform); renderAccounts(); updateControls(); }); }); list.append(add);
+
+      const add = document.createElement('button');
+      add.type = 'button';
+      add.className = 'text-button add-account-button';
+      add.textContent = '+ Thêm tài khoản';
+      add.disabled = busy;
+      add.addEventListener('click', () => {
+        if (loginPending.has(platform) || active() || commandPending) return;
+        loginPending.add(platform);
+        setError('account-error', '');
+        renderAccounts();
+        updateControls();
+        void window.csd.login({ platform, createNew: true })
+          .then(() => refresh())
+          .catch(error => setError('account-error', friendlyError(error, 'Chưa mở được tài khoản mới. Hãy thử lại.')))
+          .finally(() => { loginPending.delete(platform); renderAccounts(); updateControls(); });
+      });
+      list.append(add);
     }
+
     const status = element('status-' + platform);
-    status.dataset.ready = String(!!selected?.authenticated && !selected.persistenceError);
-    status.dataset.error = String(!!selected?.persistenceError);
-    status.textContent = loginPending.has(platform) ? 'Đang mở tài khoản…' : selected?.persistenceError
-      ? 'Chưa lưu được đăng nhập' : selected?.authenticated ? '● Đã đăng nhập' : 'Chưa đăng nhập';
-    setText('account-detail-' + platform, selected?.persistenceError
-      ? 'Tài khoản chưa sẵn sàng. Hãy đăng nhập lại.'
-      : selected?.authenticated ? selected.label + ' · Có thể chọn để thu thập'
-        : selected?.open ? 'Hoàn tất đăng nhập trong cửa sổ tài khoản.' : 'Đăng nhập để chọn mạng này.');
+    status.dataset.ready = String(readyAccounts.length > 0);
+    status.dataset.error = String(readyAccounts.length === 0 && erroredAccounts.length > 0);
+    status.textContent = loginPending.has(platform) ? 'Đang mở tài khoản…'
+      : readyAccounts.length > 0 ? '● Đã đăng nhập' + (readyAccounts.length > 1 ? ' (' + readyAccounts.length + ')' : '')
+      : erroredAccounts.length > 0 ? 'Chưa lưu được đăng nhập' : 'Chưa đăng nhập';
+
+    setText('account-detail-' + platform, readyAccounts.length > 0
+      ? 'Ấn vào tên tài khoản để mở cửa sổ hoặc tích chọn để thu thập.'
+      : erroredAccounts.length > 0 ? 'Tài khoản chưa sẵn sàng. Hãy đăng nhập lại.'
+      : openingAccount ? 'Hoàn tất đăng nhập trong cửa sổ tài khoản.'
+      : 'Đăng nhập để chọn mạng này.');
+
     const label = element<HTMLButtonElement>('login-' + platform).querySelector('span');
-    if (label) label.textContent = loginPending.has(platform) ? 'Đang mở cửa sổ…'
-      : selected?.authenticated ? 'Mở tài khoản ' + platformNames[platform] : 'Đăng nhập ' + platformNames[platform];
+    if (label) label.textContent = loginPending.has(platform) ? 'Đang mở cửa sổ…' : 'Mở tất cả';
   }
 }
 
@@ -408,6 +501,8 @@ const reasonLabels: Record<string, string> = {
   RUN_DEADLINE: 'Đã hết thời gian thu thập.',
   DEADLINE: 'Đã hết thời gian thu thập.',
   NAVIGATION_TIMEOUT: 'Trang mạng xã hội tải quá lâu.',
+  RENDERER_OOM: 'Trình duyệt tìm kiếm tạm thiếu bộ nhớ. Dữ liệu đã tìm được vẫn được lưu; đóng bớt ứng dụng rồi chọn Tiếp tục.',
+  RENDERER_CRASHED: 'Cửa sổ tìm kiếm bị gián đoạn bất ngờ. Dữ liệu đã tìm được vẫn được lưu; bạn có thể chọn Tiếp tục.',
   AUTHENTICATION_REQUIRED: 'Cần đăng nhập lại tài khoản.',
   LOGIN_REQUIRED: 'Cần đăng nhập lại tài khoản.',
   APP_SHUTDOWN: 'Ứng dụng đã đóng trong khi thu thập.',
@@ -677,7 +772,7 @@ function applyState(next: ProductionState, replaceConfig = false) {
     collectComments.checked = o?.commentsEnabled ?? false;
     savedConfig = key(next.config); initialized = true; configDirty = false; setSaveStatus('Đã lưu trên máy', 'saved');
     if (active() && next.run) for (const platform of next.run.platforms) {
-      if (platform.profileId) { selectedProfiles.set(platform.platform, platform.profileId); selectedProfileIds.add(platform.profileId); selectedSources.add(platform.platform); }
+      if (platform.profileId) { selectedProfileIds.add(platform.profileId); selectedSources.add(platform.platform); }
     }
   }
   renderAccounts(); renderRun(); updateControls(); void projectUi?.refresh();
@@ -774,7 +869,7 @@ projectUi = bindProjectManager(window.csd.projects, {
     const reloadProject = async (projectId: string) => {
       if (projectId !== projectUi?.activeProjectId()) {
         initialized = false; lastRunKey = ''; pendingStart = null;
-        selectedProfiles.clear(); selectedProfileIds.clear(); selectedSources.clear();
+        selectedProfileIds.clear(); selectedSources.clear();
         resultGroup = 'SUITABLE'; element<HTMLSelectElement>('opportunity-type').value = '';
       }
       applyState(await window.csd.getState(), true);
@@ -817,24 +912,25 @@ for (const platform of platforms) {
   element<HTMLInputElement>('select-' + platform).addEventListener('change', event => {
     pendingStart = null;
     const checked = (event.target as HTMLInputElement).checked;
-    if (checked && selectedAccount(platform)?.authenticated) { selectedSources.add(platform); selectedProfileIds.add(selectedAccount(platform)!.id); } else { selectedSources.delete(platform); for (const account of state?.accounts ?? []) if (account.platform === platform) selectedProfileIds.delete(account.id); }
+    const readyAccounts = (state?.accounts ?? []).filter(account => account.platform === platform && account.authenticated && !account.persistenceError);
+    if (checked && readyAccounts.length) {
+      selectedSources.add(platform);
+      for (const account of readyAccounts) selectedProfileIds.add(account.id);
+    } else {
+      selectedSources.delete(platform);
+      for (const account of state?.accounts ?? []) if (account.platform === platform) selectedProfileIds.delete(account.id);
+    }
     renderAccounts();
     updateControls();
   });
-  element<HTMLSelectElement>('profile-' + platform).addEventListener('change', event => {
-    pendingStart = null;
-    selectedProfiles.set(platform, (event.target as HTMLSelectElement).value);
-    renderAccounts(); updateControls();
-  });
   element<HTMLButtonElement>('login-' + platform).addEventListener('click', () => {
     void (async () => {
-      if (loginPending.has(platform) || active()) return;
+      if (loginPending.has(platform) || active() || commandPending) return;
       loginPending.add(platform); setError('account-error', ''); renderAccounts(); updateControls();
       try {
-        const id = selectedProfiles.get(platform);
-        await window.csd.login({ platform, ...(id ? { profileId: id } : {}) });
+        await window.csd.login({ platform, openAll: true });
         await refresh();
-      } catch (error) { setError('account-error', friendlyError(error, 'Chưa mở được cửa sổ đăng nhập. Hãy thử lại.')); }
+      } catch (error) { setError('account-error', friendlyError(error, 'Chưa mở được cửa sổ tài khoản. Hãy thử lại.')); }
       finally { loginPending.delete(platform); renderAccounts(); updateControls(); }
     })();
   });
