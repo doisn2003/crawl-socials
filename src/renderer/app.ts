@@ -793,8 +793,13 @@ async function refresh() {
   refreshPending = true;
   const epoch = ++stateEpoch;
   try { const next = await window.csd.getState(); if (epoch === stateEpoch) applyState(next); }
-  catch {
-    if (epoch === stateEpoch) { connected = false; const notice = element('connection-error'), wasHidden = notice.hidden; if (notice.dataset.dismissed !== 'true') { notice.hidden = false; if (wasHidden) revealNotice(notice); } updateControls(); }
+  catch (error) {
+    if (epoch === stateEpoch) {
+      const msg = error instanceof Error ? error.message : String(error);
+      if (!/PROJECT_BUSY/.test(msg)) {
+        connected = false; const notice = element('connection-error'), wasHidden = notice.hidden; if (notice.dataset.dismissed !== 'true') { notice.hidden = false; if (wasHidden) revealNotice(notice); } updateControls();
+      }
+    }
   } finally { refreshPending = false; }
 }
 

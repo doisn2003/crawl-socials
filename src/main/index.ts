@@ -142,22 +142,33 @@ async function bootstrap() {
   let backgroundBackup: { controller: AbortController; done: Promise<unknown> } | null = null;
   let projectWork: Promise<unknown> | null = null;
   let closing = false, shutdownComplete = false;
+  async function boundedWait(work: Promise<unknown>, ms: number) {
+    work.catch(() => {});
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      await Promise.race([work, new Promise<void>(resolve => { timer = setTimeout(resolve, ms); timer.unref?.(); })]);
+    } finally { if (timer) clearTimeout(timer); }
+  }
   async function stopBackgroundBackup() {
     const backup = backgroundBackup;
     if (!backup) return;
     backup.controller.abort(Error('PROJECT_BACKUP_CANCELLED'));
-    await backup.done;
+    await boundedWait(backup.done, 6000);
   }
   app.on('before-quit', event => {
     if (shutdownComplete) return;
     event.preventDefault(); if (closing) return; closing = true;
     if (backupTimer) clearInterval(backupTimer);
-    void stopBackgroundBackup().then(() => Promise.resolve(projectWork).catch(() => {})).then(() => service.shutdown()).then(() => browserHost.shutdown()).then(async () => {
-      discoveryStore.close();
-      await projects.sync({ signal: AbortSignal.timeout(3000) }).catch(() => {});
-      await projects.close();
-      shutdownComplete = true; app.quit();
-    }).catch(() => { console.error('CSD_SESSION_SAVE_FAILED'); app.exit(1); });
+    void stopBackgroundBackup()
+      .then(() => boundedWait(Promise.resolve(projectWork), 4000))
+      .then(() => boundedWait(service.shutdown(), 4000))
+      .then(() => boundedWait(browserHost.shutdown(), 4000))
+      .then(async () => {
+        discoveryStore.close();
+        await projects.sync({ signal: AbortSignal.timeout(3000) }).catch(() => {});
+        await boundedWait(projects.close(), 3000);
+        shutdownComplete = true; app.quit();
+      }).catch(() => { console.error('CSD_SESSION_SAVE_FAILED'); app.exit(1); });
   });
   app.on('window-all-closed', () => app.quit());
   powerMonitor.on('suspend', () => { void service.stop().catch(() => {}); });
@@ -205,7 +216,7 @@ async function bootstrap() {
         const state = await service.getState();
         if (state.run && (['RUNNING', 'STOPPING'].includes(state.run.state) || state.run.opportunity?.watchActive || state.run.opportunity?.assessmentActive) || state.campaignDraftPreparing) throw Error('PROJECT_RUN_ACTIVE');
         await stopBackgroundBackup();
-        await service.shutdown();
+        await boundedWait(service.shutdown(), 5000);
         discoveryStore.close();
         try { return await work(); }
         finally {
@@ -317,8 +328,13 @@ async function bootstrap() {
   backupTimer = setInterval(() => {
     if (closing || projectChanging || backgroundBackup) return;
     const controller = new AbortController();
-    const done = projects.sync({ signal: controller.signal }).catch(() => {}).finally(() => { backgroundBackup = null; });
-    backgroundBackup = { controller, done };
+    const entry = {
+      controller,
+      done: projects.sync({ signal: controller.signal }).catch(() => {}).finally(() => {
+        if (backgroundBackup === entry) backgroundBackup = null;
+      }),
+    };
+    backgroundBackup = entry;
   }, 30000);
   backupTimer.unref();
   await mainWindow.loadFile(uiFile);

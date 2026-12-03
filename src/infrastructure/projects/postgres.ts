@@ -11,15 +11,34 @@ export interface RemoteProject extends CsdProject {
   ownerId: string; revision: number; fingerprint: string; sourceDirectory: string; deletedAt: string | null;
 }
 export interface ProjectBackupStore {
-  ensureGuest(id: string, secret: string): Promise<void>;
+  ensureGuest(id: string, secret: string, signal?: AbortSignal): Promise<void>;
   authenticate(input: { username: string; password: string }, register: boolean): Promise<{ id: string; username: string; token: string }>;
-  session(token: string): Promise<{ id: string; username: string } | null>;
+  session(token: string, signal?: AbortSignal): Promise<{ id: string; username: string } | null>;
   revoke(token: string): Promise<void>;
-  claim(guestId: string, secret: string, userId: string): Promise<void>;
-  list(ownerId: string): Promise<RemoteProject[]>;
+  claim(guestId: string, secret: string, userId: string, signal?: AbortSignal): Promise<void>;
+  list(ownerId: string, signal?: AbortSignal): Promise<RemoteProject[]>;
   files(ownerId: string, id: string, revision: number): AsyncIterable<BackupFile>;
   upload(input: ProjectUpload, snapshot: ProjectSnapshot, signal?: AbortSignal): Promise<number>;
   close(): Promise<void>;
+}
+
+function withSignal<T>(work: Promise<T>, signal?: AbortSignal): Promise<T> {
+  if (!signal) return work;
+  if (signal.aborted) {
+    work.catch(() => {});
+    return Promise.reject(signal.reason instanceof Error ? signal.reason : Error('PROJECT_BACKUP_CANCELLED'));
+  }
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => {
+      work.catch(() => {});
+      reject(signal.reason instanceof Error ? signal.reason : Error('PROJECT_BACKUP_CANCELLED'));
+    };
+    signal.addEventListener('abort', onAbort, { once: true });
+    work.then(
+      value => { signal.removeEventListener('abort', onAbort); resolve(value); },
+      error => { signal.removeEventListener('abort', onAbort); reject(error); },
+    );
+  });
 }
 
 function* backupBatches<T extends { size: number }>(entries: Iterable<T>): Generator<T[]> {
@@ -45,7 +64,15 @@ export function passwordMatches(password: string, encoded: string): boolean {
 }
 
 export function createPostgresBackup(databaseUrl: string): ProjectBackupStore {
-  const pool = new Pool({ connectionString: databaseUrl, max: 2, connectionTimeoutMillis: 15000, idleTimeoutMillis: 10000 });
+  const pool = new Pool({
+    connectionString: databaseUrl,
+    max: 2,
+    connectionTimeoutMillis: 15000,
+    idleTimeoutMillis: 10000,
+    query_timeout: 15000,
+    statement_timeout: 15000,
+    keepAlive: true,
+  });
   // Network and connection-string failures are translated by the workspace boundary.
   pool.on('error', () => {});
   let migration: Promise<void> | null = null;
@@ -66,10 +93,10 @@ export function createPostgresBackup(databaseUrl: string): ProjectBackupStore {
     return { ...user, token };
   }
   return {
-    async ensureGuest(id, secret) {
-      await ready();
-      await pool.query('INSERT INTO csd_backup.users(id, guest_secret_hash) VALUES($1,$2) ON CONFLICT(id) DO NOTHING', [id, sha256(secret)]);
-      const result = await pool.query('SELECT id FROM csd_backup.users WHERE id=$1 AND guest_secret_hash=$2', [id, sha256(secret)]);
+    async ensureGuest(id, secret, signal) {
+      await withSignal(ready(), signal);
+      await withSignal(pool.query('INSERT INTO csd_backup.users(id, guest_secret_hash) VALUES($1,$2) ON CONFLICT(id) DO NOTHING', [id, sha256(secret)]), signal);
+      const result = await withSignal(pool.query('SELECT id FROM csd_backup.users WHERE id=$1 AND guest_secret_hash=$2', [id, sha256(secret)]), signal);
       if (result.rowCount !== 1) throw Error('PROJECT_AUTH_FAILED');
     },
     async authenticate(input, register) {
@@ -90,21 +117,21 @@ export function createPostgresBackup(databaseUrl: string): ProjectBackupStore {
       if (!passwordMatches(input.password, row.password_hash)) throw Error('PROJECT_AUTH_FAILED');
       return sessionFor({ id: row.id, username: row.username });
     },
-    async session(token) {
-      await ready();
-      const result = await pool.query(`SELECT u.id,u.username FROM csd_backup.sessions s JOIN csd_backup.users u ON u.id=s.user_id
-        WHERE s.token_hash=$1 AND s.expires_at>now()`, [sha256(token)]);
+    async session(token, signal) {
+      await withSignal(ready(), signal);
+      const result = await withSignal(pool.query(`SELECT u.id,u.username FROM csd_backup.sessions s JOIN csd_backup.users u ON u.id=s.user_id
+        WHERE s.token_hash=$1 AND s.expires_at>now()`, [sha256(token)]), signal);
       return result.rows[0] ?? null;
     },
     async revoke(token) { await ready(); await pool.query('DELETE FROM csd_backup.sessions WHERE token_hash=$1', [sha256(token)]); },
-    async claim(guestId, secret, userId) {
-      await ready();
-      await pool.query(`UPDATE csd_backup.projects SET owner_id=$1 WHERE owner_id=$2
-        AND EXISTS(SELECT 1 FROM csd_backup.users WHERE id=$2 AND guest_secret_hash=$3)`, [userId, guestId, sha256(secret)]);
+    async claim(guestId, secret, userId, signal) {
+      await withSignal(ready(), signal);
+      await withSignal(pool.query(`UPDATE csd_backup.projects SET owner_id=$1 WHERE owner_id=$2
+        AND EXISTS(SELECT 1 FROM csd_backup.users WHERE id=$2 AND guest_secret_hash=$3)`, [userId, guestId, sha256(secret)]), signal);
     },
-    async list(ownerId) {
-      await ready();
-      const rows = await pool.query('SELECT * FROM csd_backup.projects WHERE owner_id=$1 ORDER BY created_at,id', [ownerId]);
+    async list(ownerId, signal) {
+      await withSignal(ready(), signal);
+      const rows = await withSignal(pool.query('SELECT * FROM csd_backup.projects WHERE owner_id=$1 ORDER BY created_at,id', [ownerId]), signal);
       return rows.rows.map(row => ({ id: row.id, name: row.name, avatar: row.avatar, createdAt: new Date(row.created_at).toISOString(), updatedAt: new Date(row.updated_at).toISOString(),
         ownerId: row.owner_id, revision: Number(row.revision), fingerprint: row.fingerprint, sourceDirectory: row.source_directory, deletedAt: row.deleted_at ? new Date(row.deleted_at).toISOString() : null }));
     },

@@ -97,8 +97,8 @@ export async function createProjectWorkspace(input: { directory: string; databas
   async function push(signal?: AbortSignal): Promise<void> {
     if (!remote) return;
     signal?.throwIfAborted();
-    if (!user) await remote.ensureGuest(index.guestId, index.guestSecret);
-    else if (!sessionToken || (await remote.session(sessionToken))?.id !== user.id) throw Error('PROJECT_AUTH_EXPIRED');
+    if (!user) await remote.ensureGuest(index.guestId, index.guestSecret, signal);
+    else if (!sessionToken || (await remote.session(sessionToken, signal))?.id !== user.id) throw Error('PROJECT_AUTH_EXPIRED');
     for (const project of index.projects.filter(project => project.ownerId === ownerId())) {
       await withProjectSnapshot(directory(project), async snapshot => {
         const hash = fingerprint(project, snapshot);
@@ -110,11 +110,13 @@ export async function createProjectWorkspace(input: { directory: string; databas
       }, { cache: hashes, ...(signal ? { signal } : {}) });
     }
   }
-  async function pull(): Promise<void> {
+  async function pull(signal?: AbortSignal): Promise<void> {
     if (!remote) return;
-    if (user && (!sessionToken || (await remote.session(sessionToken))?.id !== user.id)) throw Error('PROJECT_AUTH_EXPIRED');
-    const projects = await remote.list(ownerId());
+    signal?.throwIfAborted();
+    if (user && (!sessionToken || (await remote.session(sessionToken, signal))?.id !== user.id)) throw Error('PROJECT_AUTH_EXPIRED');
+    const projects = await remote.list(ownerId(), signal);
     for (const project of projects) {
+      signal?.throwIfAborted();
       let local = index.projects.find(entry => entry.id === project.id && entry.ownerId === ownerId());
       if (local && local.revision === project.revision) continue;
       if (local) {
@@ -138,8 +140,8 @@ export async function createProjectWorkspace(input: { directory: string; databas
     try {
       options.signal?.throwIfAborted();
       if (options.pull) {
-        if (!user) await remote.ensureGuest(index.guestId, index.guestSecret);
-        await pull();
+        if (!user) await remote.ensureGuest(index.guestId, index.guestSecret, options.signal);
+        await pull(options.signal);
       }
       await push(options.signal);
       backup = { configured: true, status: 'SYNCED', error: null, lastSyncAt: timestamp() };

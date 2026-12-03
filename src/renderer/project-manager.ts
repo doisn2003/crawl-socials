@@ -32,6 +32,7 @@ export function bindProjectManager(api: ProjectsApi, input: {
     if (/UNSAVED_CONFIG/.test(code)) return 'Hãy kiểm tra và lưu cấu hình đang sửa trước khi đổi project.';
     if (/UNSAVED_PLAN/.test(code)) return 'Hãy lưu hoặc hoàn tác tiêu chí đang sửa trước khi đổi project.';
     if (/BUSY|ACTIVE/.test(code)) return 'Đợi lượt xử lý hoàn tất hoặc dừng lượt thu trước khi đổi project.';
+    if (/PROJECT_BACKUP_CANCELLED|TIMEOUT|ABORT/.test(code)) return 'Thao tác sao lưu nền vừa bị gián đoạn. Hãy thử lại thao tác project.';
     if (/CONFLICT/.test(code)) return 'Project đã thay đổi trên máy khác. Bản trên máy này được giữ lại để đối chiếu.';
     if (/EXISTS|TAKEN/.test(code)) return 'Tên đăng nhập đã được sử dụng.';
     if (/INVALID_CREDENTIALS|AUTH_FAILED|LOGIN_FAILED|PASSWORD/.test(code)) return 'Tên đăng nhập hoặc mật khẩu chưa đúng.';
