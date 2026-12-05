@@ -59,7 +59,7 @@ export function createRemoteModelGateway(options: { directory: string; budgetUsd
         if (receipt) receipt = await options.client.json<Receipt>(path);
         else {
           // A stable ID turns response loss and Resume into a receipt read.
-          receipt = await options.client.json<Receipt>('/v1/ai/operations', { method: 'POST', json: { id, leaseId: lease.id, request: wire }, ...(signal ? { signal } : {}) });
+          receipt = await options.client.json<Receipt>('/v1/ai/operations', { method: 'POST', json: { id, leaseId: lease.id, request: wire }, timeout: 55_000, ...(signal ? { signal } : {}) });
         }
         const started = performance.now();
         while (receipt.state === 'QUEUED' || receipt.state === 'DISPATCHING') {

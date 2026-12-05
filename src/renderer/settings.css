@@ -204,9 +204,17 @@
 }
 .wallet-entries { max-height: 45vh; overflow-y: auto; padding-inline-start: 24px; }
 .starter-access:not([hidden]) { display: flex; align-items: center; flex-wrap: wrap; justify-content: space-between; gap: 12px 20px; }
-.starter-access { margin-block: 12px; padding: 13px 16px; border: 1px solid #ded3ef; border-radius: 14px; background: #f8f3fd; }
+.starter-access { margin-block: 12px; padding: 13px 16px; border: 1px solid #ded3ef; border-radius: 14px; background: #f8f3fd; transition: border-color .2s, background-color .2s; }
+.starter-access.is-exhausted { border-color: #ef9a9a; background: #fff4f4; }
+.starter-balance-block { min-width: min(260px, 100%); flex: 1 1 260px; }
 .starter-balance-label { margin: 0 0 2px; color: #5d4d70; font-size: .8rem; }
 .starter-balance { font-size: 1.4rem; font-weight: 700; color: #47216e; font-variant-numeric: tabular-nums; }
+.starter-access.is-exhausted .starter-balance { color: #b42318; }
+.credit-meter { margin-block: 8px 6px; height: 8px; width: 100%; max-width: 340px; border-radius: 999px; background: #e8dff5; overflow: hidden; }
+.credit-meter-fill { height: 100%; border-radius: inherit; background: linear-gradient(90deg, #7c3aed, #a855f7); transition: width .25s ease; }
+.credit-meter-fill.is-low { background: linear-gradient(90deg, #d97706, #f59e0b); }
+.credit-meter-fill.is-exhausted { background: #dc2626; }
+#managed-reset-info { margin-top: 2px; }
 .starter-access .helper { margin: 0; }
 .starter-service-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 12px; }
 #managed-access-note { flex-basis: 100%; }

@@ -1,6 +1,6 @@
 import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import type { Pool } from 'pg';
-import { STARTER_OFFER, TRIAL_OFFER } from '../shared/managed.js';
+import { MICROS_PER_CREDIT_BIGINT, STARTER_OFFER, TRIAL_OFFER } from '../shared/managed.js';
 import type { Transaction } from './database.js';
 
 export class ApiError extends Error {
@@ -48,8 +48,8 @@ export function micros(value: unknown, maximum = 10_000_000_000_000_000n) {
   return BigInt(value);
 }
 export const microsForUsd = (value: number) => BigInt(Math.ceil(value * 1_000_000_000));
-export const TRIAL_CREDITS = BigInt(TRIAL_OFFER.credits) * 1_000_000n;
-export const STARTER_CREDITS = BigInt(STARTER_OFFER.credits) * 1_000_000n;
+export const TRIAL_CREDITS = BigInt(TRIAL_OFFER.credits) * MICROS_PER_CREDIT_BIGINT;
+export const STARTER_CREDITS = BigInt(STARTER_OFFER.credits) * MICROS_PER_CREDIT_BIGINT;
 export const TRIAL_RAW_LIMIT = TRIAL_OFFER.rawLimit;
 
 export async function rateLimit(pool: Pool, key: string, max: number, seconds: number) {

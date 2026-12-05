@@ -44,8 +44,8 @@ function bind(id, action) {
 const countFields = ['max_trial_subjects','trial_subjects_per_day'];
 const amountFields = ['trial_grant_cap','trial_daily_cost','trial_total_cost','paid_daily_cost','paid_total_cost'];
 const flags = ['trial_enabled','pause_grants','pause_trial','pause_ai'];
-const microsPerCredit = 1e6;
-const creditsPerUsd = 1000;
+const microsPerCredit = 1e5;
+const creditsPerUsd = 10000;
 const tariffFields = ['input_per_million','cached_input_per_million','output_per_million'];
 const modelNames = { 'gemini-3.1-flash-lite':'Gemini 3.1 Flash-Lite', 'deepseek-flash':'DeepSeek Flash' };
 const providerNames = { gemini:'Gemini', deepseek:'DeepSeek' };

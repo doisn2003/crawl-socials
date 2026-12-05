@@ -29,19 +29,11 @@ export function safePath(directory: string, path: string): string {
   return destination;
 }
 
-const projectFiles = new Set(['user-config.json', 'user-config.json.v1.backup', 'latest-run.json']);
-const runFiles = new Set(['run-state.json', 'opportunity-config.json', 'results.json', 'opportunity-results.json']);
-const runConfiguration = new Set(['campaign.json', 'filter-recipe.json', 'active-evaluation.json']);
+import { isSavedProjectFile } from './backup-paths.js';
+export { isSavedProjectFile };
+
 const runId = /^crawl-[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/u;
 const missing = (error: unknown) => (error as NodeJS.ErrnoException).code === 'ENOENT';
-
-export function isSavedProjectFile(path: string): boolean {
-  if (projectFiles.has(path)) return true;
-  const parts = path.split('/');
-  if (parts[0] === 'filter-presets') return parts.length === 3 && parts[2]!.endsWith('.json');
-  return parts[0] === 'collections' && runId.test(parts[1] ?? '') && (parts.length === 3 && runFiles.has(parts[2]!)
-    || parts.length === 4 && parts[2] === 'opportunity' && runConfiguration.has(parts[3]!));
-}
 
 async function* findProjectFiles(directory: string, full: boolean, keepDeliveryHistory: boolean, signal?: AbortSignal): AsyncGenerator<string> {
   async function* visit(path: string): AsyncGenerator<string> {

@@ -53,6 +53,7 @@ if (!process.versions.electron) {
   const tokens = { accessToken:'a'.repeat(64),refreshToken:'b'.repeat(64),expiresIn:900,deviceId:randomUUID() };
   const routes = [];
   let offline = false, exports = 0;
+  let entitlementOverride = null;
   dialog.showSaveDialog = async (_window, options) => ({ canceled:false,
     filePath:join(isolated,'export-' + ++exports + '.' + options.filters[0].extensions[0]) });
   globalThis.fetch = async (value, options) => {
@@ -69,7 +70,7 @@ if (!process.versions.electron) {
     if (path === '/v1/projects') return Response.json([]);
     if (path === '/v1/projects/claim') return Response.json({ok:true});
     if (path === '/v1/auth/session') return Response.json(user);
-    if (path === '/v1/me/entitlements') return Response.json({state:'TRIAL',reason:'TRIAL_EXHAUSTED',
+    if (path === '/v1/me/entitlements') return Response.json(entitlementOverride ?? {state:'TRIAL',reason:'TRIAL_EXHAUSTED',
       available:'0',held:'0',spent:'100000000',until:null,rawRemaining:0,verified:true});
     if (path === '/v1/billing/orders') return Response.json({id:randomUUID(),kind:'STARTER',code:'FL123456789ABC',amountVnd:23000000,
       bank:'Fixture Bank',accountNumber:'1000012345',accountName:'Fixture',expiresAt:new Date(Date.now()+60000).toISOString(),paid:false});
@@ -132,7 +133,7 @@ if (!process.versions.electron) {
         const raw = JSON.parse(readFileSync(exported.path,'utf8'));
         assert.equal(raw.facebook[0].post_id,'fixture-post');
         assert.equal(raw.cost_unit,'credits');
-        assert.equal(raw.run.opportunity.costCredits,30);
+        assert.equal(raw.run.opportunity.costCredits,300);
         assert.equal(raw.run.opportunity.costUsd,undefined);
         const project = await run('window.csd.projects.state()');
         const savedReport = join(local,'projects',project.activeProjectId,'data','collections',runId,'opportunity-results.json');
@@ -147,14 +148,33 @@ if (!process.versions.electron) {
         const jsonFile = await run("window.csd.exportResults({format:'json'})");
         const json = JSON.parse(readFileSync(jsonFile.path,'utf8'));
         assert.equal(json.cost_unit,'credits');
-        assert.deepEqual(json.campaign.budget,{model_credits:100,raw_cap:1000});
-        assert.equal(json.progress.costCredits,30);
-        assert.equal(json.progress.costUpperCredits,31);
-        assert.equal(json.cost.unmetered_cost_upper_credits,1);
-        assert.equal(json.cost.models[0].measured_cost_credits,30);
-        assert.equal(json.cost.models[0].reserved_credits,0.000001);
-        assert.equal(json.runtime_limits.overrides[0].model_budget_credits,100);
+        assert.deepEqual(json.campaign.budget,{model_credits:1000,raw_cap:1000});
+        assert.equal(json.progress.costCredits,300);
+        assert.equal(json.progress.costUpperCredits,310);
+        assert.equal(json.cost.unmetered_cost_upper_credits,10);
+        assert.equal(json.cost.models[0].measured_cost_credits,300);
+        assert.equal(json.cost.models[0].reserved_credits,0.00001);
+        assert.equal(json.runtime_limits.overrides[0].model_budget_credits,1000);
         assert.doesNotMatch(JSON.stringify(json), /(?:_usd|Usd)"/);
+        offline = false;
+        entitlementOverride = {
+          state: 'STARTER', reason: null, available: '250000000', held: '0', spent: '750000000',
+          weeklyCredits: '1000000000', resetsAt: '2026-12-12T00:00:00.000Z',
+          until: '2027-06-05T00:00:00.000Z', planLabel: 'Tiny Cafe · 6 tháng',
+          rawRemaining: null, verified: true, checkoutAvailable: false,
+        };
+        await run("document.getElementById('managed-service-open').click()");
+        await until("document.getElementById('managed-balance').textContent.includes('2.500 / 10.000 credits')");
+        assert.equal(await run("document.getElementById('managed-credit-meter').hidden"), false);
+        assert.match(await run("document.getElementById('managed-reset-info').textContent"), /Hồi lại 10\.000 credits/);
+        assert.equal(await run("document.querySelector('#managed-service-dialog .service-offers').hidden"), true);
+        await run("document.getElementById('managed-service-dialog').close()");
+        entitlementOverride = { ...entitlementOverride, reason: 'WEEKLY_CREDITS_EXHAUSTED', available: '0', spent: '1000000000' };
+        await run("document.getElementById('managed-service-open').click()");
+        await until("document.getElementById('managed-starter').classList.contains('is-exhausted')");
+        assert.equal(await run("document.getElementById('start').disabled"), true);
+        await run("document.getElementById('managed-service-dialog').close()");
+        offline = true;
         const workbookFile = await run("window.csd.exportResults({format:'xlsx'})");
         const workbook = new ExcelJS.Workbook();
         await workbook.xlsx.readFile(workbookFile.path);

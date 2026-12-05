@@ -2,6 +2,8 @@
 export function managedPauseMessage(code: string): string | null {
   if (/AUTH_REQUIRED/.test(code)) return 'Đăng nhập bằng tài khoản FindLink để bắt đầu.';
   if (/INVITE_REQUIRED|INVITE_INVALID/.test(code)) return 'Cần mã mời hoặc mã đặt lại hợp lệ do FindLink cấp.';
+  if (/WEEKLY_CREDITS_EXHAUSTED/.test(code)) return 'Đã dùng hết credits của tuần này. Ứng dụng tạm dừng hoạt động (kể cả chế độ không lọc) cho đến kỳ hồi credits tiếp theo. Bạn vẫn có thể xem và xuất dữ liệu đã lưu.';
+  if (/WEEKLY_CREDITS_HELD/.test(code)) return 'Credits tuần này đang được giữ để xác nhận chi phí lượt AI đang xử lý.';
   if (/TRIAL_EXPIRED|TRIAL_EXHAUSTED|TRIAL_REVOKED/.test(code)) return 'Lượt dùng thử đã kết thúc. Bạn vẫn có thể xem và xuất dữ liệu đã lưu.';
   if (/TRIAL_CREDITS_HELD/.test(code)) return 'Credits dùng thử đang được giữ để xác nhận chi phí.';
   if (/MODEL_USAGE_UNKNOWN/.test(code)) return 'FindLink đang đối soát một yêu cầu AI của lượt này. Dữ liệu đã thu vẫn được lưu.';

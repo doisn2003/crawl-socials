@@ -119,9 +119,13 @@
           </div>
           <p class="helper">Mỗi project lưu riêng yêu cầu, cấu hình và kết quả thu thập.</p>
           <div id="managed-starter" class="starter-access" hidden>
-            <div>
-              <p class="starter-balance-label">Số dư khả dụng</p>
+            <div class="starter-balance-block">
+              <p id="managed-balance-label" class="starter-balance-label">Số dư khả dụng</p>
               <strong id="managed-balance" class="starter-balance" aria-live="polite">—</strong>
+              <div id="managed-credit-meter" class="credit-meter" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" hidden>
+                <div id="managed-credit-fill" class="credit-meter-fill"></div>
+              </div>
+              <p id="managed-reset-info" class="helper" hidden></p>
               <p id="managed-held" class="helper" hidden></p>
             </div>
             <div class="starter-service-actions">
@@ -366,7 +370,7 @@
               </label>
               <label class="metric-box metric-box-mint">
                 <span class="metric-label">Hạn mức chi tiêu mỗi lượt (credits)</span>
-                <input id="model-budget" type="number" min="10" max="30000" step="10" value="3000" disabled>
+                <input id="model-budget" type="number" min="10" max="300000" step="10" value="30000" disabled>
               </label>
             </div>
             <h4>Giới hạn tiền AI trên máy này</h4>
@@ -374,11 +378,11 @@
             <div class="opportunity-limits limits-compact">
               <label class="metric-box">
                 <span class="metric-label">Trần cộng dồn (credits)</span>
-                <input id="spend-total" type="number" min="0" max="10000000" step="10" value="30000" disabled>
+                <input id="spend-total" type="number" min="0" max="10000000" step="10" value="300000" disabled>
               </label>
               <label class="metric-box">
                 <span class="metric-label">Trần mỗi ngày (credits)</span>
-                <input id="spend-daily" type="number" min="0" max="10000000" step="10" value="6000" disabled>
+                <input id="spend-daily" type="number" min="0" max="10000000" step="10" value="60000" disabled>
               </label>
             </div>
             <p id="spend-status" class="helper spend-status-pill"></p>

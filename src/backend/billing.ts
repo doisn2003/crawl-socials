@@ -1,6 +1,6 @@
 import { createHmac, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import type { Pool } from 'pg';
-import { STARTER_OFFER, TOPUP_CREDITS, type StarterOrder } from '../shared/managed.js';
+import { MICROS_PER_CREDIT_BIGINT, STARTER_OFFER, TOPUP_CREDITS, type StarterOrder } from '../shared/managed.js';
 import type { Principal } from './auth.js';
 import type { BackendConfig } from './config.js';
 import { ApiError, audit, bad, hash, integer, lockAccount, record, STARTER_CREDITS, string, uuid } from './core.js';
@@ -10,7 +10,7 @@ import { grantCredits } from './entitlements.js';
 export const STARTER_PRICE_VND = STARTER_OFFER.priceVnd;
 const codePattern = /(?<![A-Z0-9])FL[A-F0-9]{12}(?![A-Z0-9])/g;
 const starterVersion = 1;
-const topupCredits = BigInt(TOPUP_CREDITS) * 1_000_000n;
+const topupCredits = BigInt(TOPUP_CREDITS) * MICROS_PER_CREDIT_BIGINT;
 
 export function yearAfter(date: Date) {
   const until = new Date(date);

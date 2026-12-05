@@ -83,7 +83,8 @@ async function bootstrap() {
       } : {}),
     };
   });
-  const release = commercialRelease ?? (developerOrigin ? { origin: developerOrigin } : null);
+  const developerAnonKey = app.isPackaged ? undefined : process.env.FINDLINK_SUPABASE_ANON_KEY?.trim() || undefined;
+  const release = commercialRelease ?? (developerOrigin ? { origin: developerOrigin, ...(developerAnonKey ? { anonKey: developerAnonKey } : {}) } : null);
   const secrets = createElectronSecretStore(join(paths.userData, 'secrets'));
   const managed = release ? await createManagedClient({ release, secrets, development: !commercialRelease || commercialRelease.testOnly === true }) : null;
   if (!managed) {

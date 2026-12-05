@@ -1,9 +1,9 @@
-import { CREDITS_PER_USD, STARTER_OFFER, TOPUP_CREDITS, TRIAL_INSTALLATION_REVIEW_DAYS, TRIAL_OFFER, type CreditEntry, type ManagedApi, type ManagedStatus, type StarterOrder } from '../shared/managed.js';
+import { CREDITS_PER_USD, MICROS_PER_CREDIT, STARTER_OFFER, TOPUP_CREDITS, TRIAL_INSTALLATION_REVIEW_DAYS, TRIAL_OFFER, type CreditEntry, type ManagedApi, type ManagedStatus, type StarterOrder } from '../shared/managed.js';
 import { managedPauseMessage } from '../shared/model-status.js';
 
 const amount = new Intl.NumberFormat('vi-VN', { maximumFractionDigits: 3 });
 export const formatCredits = (usd: number) => amount.format(usd * CREDITS_PER_USD) + ' credits';
-const credits = (micros: string) => amount.format(Number(micros) / 1e6) + ' credits';
+const credits = (micros: string) => amount.format(Number(micros) / MICROS_PER_CREDIT) + ' credits';
 const vnd = (value: number) => amount.format(value) + ' ₫';
 const displayTime = (iso: string) => new Date(iso).toLocaleString('vi-VN');
 const creditLabels: Record<CreditEntry['action'],string> = { GRANT:'Được cấp',HOLD:'Tạm giữ',CHARGE:'Đã dùng',RELEASE:'Nhả phần giữ',REFUND:'Hoàn credits',REVOKE:'Thu hồi' };
@@ -29,19 +29,20 @@ export function bindManagedStarter(api: ManagedApi | undefined, changed: () => v
     const guest = status?.state === 'GUEST';
     el('brand-product').textContent = preview ? 'FindLink Starter — Bản thử' : 'FindLink Starter';
     el('managed-plan').textContent = status?.state === 'TRIAL' ? (status.reason ? 'Dùng thử đã dừng' : 'Đang dùng thử')
-      : status?.state === 'STARTER' ? 'Gói Starter' : guest ? 'Chưa đăng nhập'
+      : status?.state === 'STARTER' ? (status.planLabel || 'Gói Starter') : guest ? 'Chưa đăng nhập'
       : unavailable ? 'Dịch vụ chưa kết nối' : status ? 'Chưa có gói đang hoạt động' : 'Đang kiểm tra quyền sử dụng…';
     el('managed-sign-in').hidden = !guest;
     el<HTMLButtonElement>('managed-sign-in').disabled = el<HTMLButtonElement>('project-auth-open').disabled;
     el('managed-refresh').hidden = !unavailable && !!status;
+    const weeklyPlan = !unavailable && !!status?.weeklyCredits && Number(status.weeklyCredits) > 0;
     trial.hidden = status?.state !== 'INACTIVE' || !status.verified;
-    trial.textContent = `Kích hoạt ${TRIAL_OFFER.credits} credits dùng thử`;
-    purchase.hidden = !status?.verified;
+    trial.textContent = `Kích hoạt ${amount.format(TRIAL_OFFER.credits)} credits dùng thử`;
+    purchase.hidden = !status?.verified || weeklyPlan;
     purchase.textContent = status?.state === 'STARTER' ? 'Gia hạn Starter' : 'Mua Starter';
     trial.disabled = pending || busy();
     purchase.disabled = pending || busy() || status?.checkoutAvailable === false;
     const topup = el<HTMLButtonElement>('managed-topup');
-    el('managed-topup-offer').hidden = status?.state !== 'STARTER' || !status?.topupPriceVnd;
+    el('managed-topup-offer').hidden = weeklyPlan || status?.state !== 'STARTER' || !status?.topupPriceVnd;
     el('managed-topup-details').textContent = status?.topupPriceVnd ? `${amount.format(TOPUP_CREDITS)} credits · ${vnd(status.topupPriceVnd)}` : '';
     topup.disabled = pending || busy();
     const wallet = el<HTMLButtonElement>('managed-wallet');
@@ -50,7 +51,38 @@ export function bindManagedStarter(api: ManagedApi | undefined, changed: () => v
     const update = el<HTMLButtonElement>('managed-update');
     update.hidden = !status?.updateReady;
     update.disabled = pending || busy();
-    el('managed-balance').textContent = status && !unavailable ? credits(status.available) : '—';
+    const balanceLabel = el('managed-balance-label');
+    const meter = el('managed-credit-meter');
+    const fill = el('managed-credit-fill');
+    const resetInfo = el('managed-reset-info');
+    if (weeklyPlan && status?.weeklyCredits) {
+      const availCount = Number(status.available) / MICROS_PER_CREDIT;
+      const weeklyCount = Number(status.weeklyCredits) / MICROS_PER_CREDIT;
+      const ratio = weeklyCount > 0 ? Math.max(0, Math.min(100, (availCount / weeklyCount) * 100)) : 0;
+      const exhausted = availCount <= 0 || status.reason === 'WEEKLY_CREDITS_EXHAUSTED';
+      balanceLabel.textContent = 'Số dư credits tuần này';
+      el('managed-balance').textContent = `${amount.format(availCount)} / ${amount.format(weeklyCount)} credits`;
+      meter.hidden = false;
+      meter.setAttribute('aria-valuenow', String(Math.round(ratio)));
+      fill.style.width = `${ratio}%`;
+      fill.classList.toggle('is-exhausted', exhausted);
+      fill.classList.toggle('is-low', !exhausted && ratio <= 20);
+      panel.classList.toggle('is-exhausted', exhausted);
+      resetInfo.hidden = false;
+      resetInfo.textContent = 'Hồi lại ' + credits(status.weeklyCredits)
+        + (status.resetsAt ? ' vào ' + displayTime(status.resetsAt) : '') + ' (không cộng dồn)';
+    } else {
+      balanceLabel.textContent = 'Số dư khả dụng';
+      el('managed-balance').textContent = status && !unavailable ? credits(status.available) : '—';
+      meter.hidden = true;
+      fill.style.width = '0%';
+      fill.classList.remove('is-low', 'is-exhausted');
+      panel.classList.remove('is-exhausted');
+      resetInfo.hidden = true;
+      resetInfo.textContent = '';
+    }
+    const serviceOffers = serviceDialog.querySelector<HTMLElement>('.service-offers');
+    if (serviceOffers) serviceOffers.hidden = weeklyPlan && status?.checkoutAvailable === false;
     const held = el('managed-held');
     held.hidden = !status || unavailable || status.held === '0';
     held.textContent = status && !held.hidden ? credits(status.held) + ' đang giữ' : '';
@@ -61,10 +93,10 @@ export function bindManagedStarter(api: ManagedApi | undefined, changed: () => v
     const note = el('managed-access-note');
     note.textContent = reason ?? '';
     note.hidden = !reason || guest;
-    const checkout = status?.checkoutAvailable === false ? 'Thanh toán đang tạm dừng.' : '';
+    const checkout = status?.checkoutAvailable === false && !weeklyPlan ? 'Thanh toán đang tạm dừng.' : '';
     el('managed-status').textContent = [error || (unavailable && preview ? 'Backend bản thử chưa chạy.' : reason), details, date, checkout,
       preview ? 'Môi trường thử, giao dịch mô phỏng.' : ''].filter(Boolean).join(' · ');
-    el('managed-trial-offer').textContent = `${TRIAL_OFFER.credits} credits · ${TRIAL_OFFER.days} ngày`;
+    el('managed-trial-offer').textContent = `${amount.format(TRIAL_OFFER.credits)} credits · ${TRIAL_OFFER.days} ngày`;
     el('managed-trial-details').textContent = `Theo mã mời, tối đa ${amount.format(TRIAL_OFFER.rawLimit)} bài gốc. FindLink dùng dấu cài đặt Windows đã băm để xét duyệt trong ${TRIAL_INSTALLATION_REVIEW_DAYS} ngày.`;
     el('managed-starter-price').textContent = vnd(STARTER_OFFER.priceVnd) + '/năm';
     el('managed-starter-details').textContent = `${amount.format(STARTER_OFFER.credits)} credits mỗi năm, một thiết bị hoạt động đồng thời.`;
@@ -101,7 +133,7 @@ export function bindManagedStarter(api: ManagedApi | undefined, changed: () => v
     if (!order) return;
     el('managed-order-title').textContent = order.kind === 'TOPUP' ? 'Nạp credits qua SePay' : 'Thanh toán Starter qua SePay';
     el('managed-order-description').textContent = preview || order.test ? 'Giao dịch mô phỏng. Không chuyển tiền. Chọn Kiểm tra giao dịch để xem kết quả.'
-      : order.kind === 'TOPUP' ? '10.000 credits có hiệu lực một năm kể từ khi xác nhận thanh toán.'
+      : order.kind === 'TOPUP' ? `${amount.format(TOPUP_CREDITS)} credits có hiệu lực một năm kể từ khi xác nhận thanh toán.`
       : `Starter có thời hạn một năm và bao gồm ${amount.format(STARTER_OFFER.credits)} credits AI.`;
     el('managed-order-amount').textContent = vnd(order.amountVnd);
     el('managed-order-bank').textContent = order.bank;

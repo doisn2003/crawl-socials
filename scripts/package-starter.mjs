@@ -32,9 +32,13 @@ function httpsUrl(value, pathAllowed = false) {
 const version = process.env.FINDLINK_STARTER_VERSION || defaultStarterVersion;
 if (!/^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)$/.test(version)) throw Error('STARTER_VERSION_INVALID');
 const publisherName = signed ? required('FINDLINK_SIGNING_PUBLISHER') : null;
+const publicUrl = qa ? null : httpsUrl(required('FINDLINK_PUBLIC_URL'), true);
+const publicBasePath = publicUrl ? publicUrl.pathname.replace(/\/+$/, '') : '';
+const anonKey = !qa ? process.env.FINDLINK_SUPABASE_ANON_KEY?.trim() || undefined : undefined;
 const manifest = qa ? { origin: process.env.FINDLINK_QA_ORIGIN || 'http://127.0.0.1:9070', testOnly: true } : {
-  origin: httpsUrl(required('FINDLINK_PUBLIC_URL')).origin,
+  origin: publicUrl.origin + (publicBasePath === '' || publicBasePath === '/' ? '' : publicBasePath),
   leasePublicKey: required('FINDLINK_LEASE_PUBLIC_KEY'),
+  ...(anonKey ? { anonKey } : {}),
   ...(signed ? { updateUrl: httpsUrl(required('FINDLINK_UPDATE_URL'), true).href, updatePublisher: publisherName } : { manualUpdate: true }),
 };
 const certSha1 = process.env.FINDLINK_SIGNING_CERT_SHA1;

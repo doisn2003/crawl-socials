@@ -32,8 +32,11 @@ export function loopback(host: string) {
 
 export function backendConfig(env: NodeJS.ProcessEnv): BackendConfig {
   const production = env.NODE_ENV === 'production';
-  const endpoint = new URL(env.FINDLINK_PUBLIC_URL || 'http://127.0.0.1:9070');
-  if (endpoint.username || endpoint.password || endpoint.pathname !== '/' || endpoint.search || endpoint.hash
+  const rawPublicUrl = env.FINDLINK_PUBLIC_URL || 'http://127.0.0.1:9070';
+  if (/(?:^|\/)(?:\.\.?|%2e(?:\.|%2e)?)(?:[/?#]|$)/i.test(rawPublicUrl)) throw Error('FINDLINK_PUBLIC_URL_INVALID');
+  const endpoint = new URL(rawPublicUrl);
+  const invalidPath = endpoint.pathname.split('/').some(part => part === '..' || part === '.') || endpoint.pathname.includes('//');
+  if (endpoint.username || endpoint.password || invalidPath || endpoint.search || endpoint.hash
     || (endpoint.protocol !== 'https:' && (production || endpoint.protocol !== 'http:' || !loopback(endpoint.hostname)))) {
     throw Error('FINDLINK_PUBLIC_URL_INVALID');
   }

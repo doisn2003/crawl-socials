@@ -85,7 +85,7 @@ contextBridge.exposeInMainWorld('csd',api);`);
     assert.equal(await run("document.getElementById('advanced-settings-toggle').getAttribute('aria-expanded')"), 'false');
     await run("document.getElementById('advanced-settings-toggle').click()");
     assert.equal(await run("document.getElementById('advanced-settings-toggle').getAttribute('aria-expanded')"), 'true');
-    assert.deepEqual(await run("['raw-cap','model-budget','spend-total','spend-daily'].map(id=>document.getElementById(id).valueAsNumber)"), [5000, 3000, 30000, 6000]);
+    assert.deepEqual(await run("['raw-cap','model-budget','spend-total','spend-daily'].map(id=>document.getElementById(id).valueAsNumber)"), [5000, 30000, 300000, 60000]);
     assert.equal(await run("document.getElementById('collect-comments').checked"), false);
     await run("document.getElementById('advanced-settings').scrollIntoView({block:'center',behavior:'instant'})"); await screenshot('advanced-settings.png');
     for (const [percent, mode] of [[0, 'OFF'], [10, 'OFF'], [11, 'CONSISTENT'], [49, 'CONSISTENT'], [50, 'STANDARD'], [90, 'STANDARD'], [91, 'QUALITY'], [100, 'QUALITY'], [27, 'CONSISTENT']]) {

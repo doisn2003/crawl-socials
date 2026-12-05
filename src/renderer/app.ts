@@ -181,7 +181,7 @@ function validateConfig(value: UserConfig): string {
     if (!Number.isSafeInteger(o.totalTarget) || o.totalTarget < 1 || o.totalTarget > MAX_RESULT_TARGET) return 'Số bài muốn nhận phải từ 1 đến 5.000.';
     if (!Number.isSafeInteger(o.rawCap) || o.rawCap < o.totalTarget || o.rawCap > MAX_RAW_POSTS) return 'Số bài tìm tối đa cần ít nhất bằng số bài muốn nhận và không quá 50.000.';
     if (!Number.isFinite(o.budgetUsd) || (o.filterMode === 'OFF' ? o.budgetUsd !== 0 : o.budgetUsd <= 0) || o.budgetUsd > 30)
-      return 'Ngân sách AI cần lớn hơn 0 và không quá 30.000 credits.';
+      return `Ngân sách AI cần lớn hơn 0 và không quá ${formatCredits(30)}.`;
   }
   return '';
 }
@@ -797,9 +797,11 @@ function renderOpportunities() {
   updatePostList(JSON.stringify([state?.run?.id, opportunity.filterMode, resultGroup, typeFilter]), cards);
 }
 function applyState(next: ProductionState, replaceConfig = false) {
+  const wasActive = active();
+  const wasPreparing = !!state?.campaignDraftPreparing;
   state = next; connected = true; const connNotice = element('connection-error'); connNotice.hidden = true; delete connNotice.dataset.dismissed;
   managedUi.enabled(next.managed === true);
-  void managedUi.refresh();
+  void managedUi.refresh((wasActive && !active()) || (wasPreparing && !next.campaignDraftPreparing));
   setText('version', 'v' + next.version);
   if (!initialized || replaceConfig) {
     performanceMode.value = 'BALANCED';

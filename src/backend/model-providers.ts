@@ -1,5 +1,5 @@
 import type { ModelUsage } from '../application/ports/model-gateway.js';
-import { parseGeminiUsage } from '../infrastructure/llm/gemini-gateway.js';
+import { parseGeminiUsage } from '../infrastructure/llm/gemini-wire-utils.js';
 import type { ManagedModel } from '../shared/managed.js';
 
 export const MODEL_PROVIDERS = {

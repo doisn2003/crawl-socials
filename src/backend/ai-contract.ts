@@ -8,7 +8,7 @@ import { COVERAGE_RECIPE, QUALITY_RECIPE } from '../application/coverage-classif
 import { VERIFIER_SCHEMA, VERIFIER_SYSTEM } from '../application/opportunity-verifier.js';
 import type { JsonModelRequest } from '../application/ports/model-gateway.js';
 import type { ManagedScope } from '../shared/managed.js';
-import { stableJson } from '../infrastructure/llm/gemini-gateway.js';
+import { stableJson } from '../infrastructure/llm/gemini-wire-utils.js';
 import { bad, integer, record, string } from './core.js';
 
 function limitTree(value: unknown) {

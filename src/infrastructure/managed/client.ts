@@ -4,6 +4,7 @@ import type { SecretStore } from '../../application/ports/secret-store.js';
 export interface ManagedRelease {
   origin: string;
   leasePublicKey?: string;
+  anonKey?: string;
   updateUrl?: string;
   updatePublisher?: string;
   manualUpdate?: true;
@@ -23,12 +24,15 @@ const deviceKeyName = 'findlink-managed-device-v1';
 const hex = (value: unknown): value is string => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value);
 
 export function managedOrigin(value: string, development = false) {
+  if (/(?:^|\/)(?:\.\.?|%2e(?:\.|%2e)?)(?:[/?#]|$)/i.test(value)) throw Error('MANAGED_ORIGIN_INVALID');
   const url = new URL(value);
-  if (url.username || url.password || url.pathname !== '/' || url.search || url.hash ||
+  const invalidPath = url.pathname.split('/').some(part => part === '..' || part === '.') || url.pathname.includes('//');
+  if (url.username || url.password || invalidPath || url.search || url.hash ||
       (url.protocol !== 'https:' && !(development && url.protocol === 'http:' && ['127.0.0.1','[::1]','localhost'].includes(url.hostname)))) {
     throw Error('MANAGED_ORIGIN_INVALID');
   }
-  return url.origin;
+  const basePath = url.pathname.replace(/\/+$/, '');
+  return url.origin + (basePath === '' || basePath === '/' ? '' : basePath);
 }
 
 export async function createManagedClient(options: { release: ManagedRelease; secrets: SecretStore; development?: boolean; transport?: typeof fetch }) {
@@ -51,6 +55,7 @@ export async function createManagedClient(options: { release: ManagedRelease; se
     access?: string) {
     if (!path.startsWith('/v1/') || path.startsWith('//')) throw Error('MANAGED_PATH_INVALID');
     const headers: Record<string, string> = { 'X-FindLink-Device': deviceKey! };
+    if (options.release.anonKey) headers.apikey = options.release.anonKey;
     if (access) headers.Authorization = 'Bearer ' + access;
     let body: string | Uint8Array<ArrayBuffer> | undefined;
     if (input.bytes) {

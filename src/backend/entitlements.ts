@@ -8,9 +8,17 @@ import { ApiError, audit, bad, hash, hex, lockAccount, micros, policy, record, r
 import { transaction, type Transaction } from './database.js';
 
 export const LEASE_SECONDS = 120;
+export const WEEKLY_CYCLE_MS = 7 * 86_400_000;
 const scopes = new Set<ManagedScope>(['PLAN', 'COLLECT', 'COLLECT_AI', 'ASSESS']);
 const hasAI = (scope: ManagedScope) => scope !== 'COLLECT';
 interface TrialRawReport { leaseId: string; reportId: string; requestHash: string; receipt: ManagedRawReceipt }
+
+export function weeklyCycleWindow(startsAt: Date, endsAt: Date, now: Date) {
+  const weekIndex = Math.max(0, Math.floor((+now - +startsAt) / WEEKLY_CYCLE_MS));
+  const cycleStart = new Date(+startsAt + weekIndex * WEEKLY_CYCLE_MS);
+  const cycleEnd = new Date(Math.min(+cycleStart + WEEKLY_CYCLE_MS, +endsAt));
+  return { weekIndex, cycleStart, cycleEnd };
+}
 
 export async function grantCredits(db: Transaction, input: { accountId: string; kind: 'TRIAL' | 'STARTER' | 'TOPUP' | 'ADJUSTMENT'; origin: string; from: Date; until: Date; amount: bigint }) {
   const id = randomUUID();
@@ -25,12 +33,29 @@ export async function entitlement(db: Transaction, accountId: string, controls: 
   const account = lockedAccount ?? await lockAccount(db, accountId);
   const { rows: [clock] } = await db.query('SELECT clock_timestamp() AS now');
   const now = clock.now as Date;
-  const paid = (await db.query(`SELECT ends_at FROM findlink_control.subscriptions WHERE account_id=$1
+  const paid = (await db.query(`SELECT id,starts_at,ends_at,weekly_credits,plan_label FROM findlink_control.subscriptions WHERE account_id=$1
     AND revoked_at IS NULL AND starts_at<=$2 AND ends_at>$2 ORDER BY ends_at DESC LIMIT 1`, [accountId, now])).rows[0];
   const hadPaid = !!paid || !!(await db.query('SELECT 1 FROM findlink_control.subscriptions WHERE account_id=$1 LIMIT 1', [accountId])).rowCount;
   const trial = (await db.query(`SELECT id,device_tag,expires_at,revoked,raw_count
     FROM findlink_control.trial_subjects WHERE account_id=$1`, [accountId])).rows[0];
   const funding = paid ? 'PAID' as const : 'TRIAL' as const;
+  let weeklyCycle: { weekIndex: number; cycleStart: Date; cycleEnd: Date } | null = null;
+  if (paid && paid.weekly_credits !== null && paid.weekly_credits !== undefined) {
+    weeklyCycle = weeklyCycleWindow(new Date(paid.starts_at), new Date(paid.ends_at), now);
+    const weeklyOrigin = `weekly:${paid.id}:${weeklyCycle.weekIndex}`;
+    const created = await db.query<{ id: string }>(
+      `INSERT INTO findlink_control.grants(id,account_id,kind,origin,starts_at,ends_at,amount)
+       VALUES($1,$2,'STARTER',$3,$4,$5,$6) ON CONFLICT(origin) DO NOTHING RETURNING id`,
+      [randomUUID(), accountId, weeklyOrigin, weeklyCycle.cycleStart, weeklyCycle.cycleEnd, String(paid.weekly_credits)],
+    );
+    if (created.rows[0]) {
+      await db.query(
+        `INSERT INTO findlink_control.credit_ledger(account_id,grant_id,operation_id,action,amount)
+         VALUES($1,$2,$3,'GRANT',$4) ON CONFLICT DO NOTHING`,
+        [accountId, created.rows[0].id, weeklyOrigin, String(paid.weekly_credits)],
+      );
+    }
+  }
   const balances = (await db.query(`SELECT coalesce(sum(amount-spent-held),0)::text AS available,
     coalesce(sum(spent),0)::text AS spent,coalesce(sum(held),0)::text AS held
     FROM findlink_control.grants WHERE account_id=$1 AND revoked_at IS NULL AND starts_at<=$2 AND ends_at>$2
@@ -38,6 +63,9 @@ export async function entitlement(db: Transaction, accountId: string, controls: 
   let reason: string | null = null;
   if (account.suspended) reason = 'ENTITLEMENT_REVOKED';
   else if (hadPaid && !paid) reason = 'SUBSCRIPTION_REQUIRED';
+  else if (paid && weeklyCycle && BigInt(balances.available) === 0n) {
+    reason = BigInt(balances.held) > 0n ? 'WEEKLY_CREDITS_HELD' : 'WEEKLY_CREDITS_EXHAUSTED';
+  }
   else if (!paid) {
     if (!trial) reason = 'SUBSCRIPTION_REQUIRED';
     else if (trial.revoked) reason = 'TRIAL_REVOKED';
@@ -49,7 +77,9 @@ export async function entitlement(db: Transaction, accountId: string, controls: 
   const until: Date | null = paid?.ends_at ?? trial?.expires_at ?? null;
   const status: ManagedStatus = { state: paid ? 'STARTER' : trial && !hadPaid ? 'TRIAL' : 'INACTIVE', reason,
     available: hadPaid && !paid ? '0' : balances.available, held: balances.held, spent: balances.spent, verified: !!account.email_verified_at,
-    until: hadPaid && !paid ? null : until?.toISOString() ?? null, rawRemaining: !hadPaid && trial ? Math.max(0, TRIAL_RAW_LIMIT - trial.raw_count) : null };
+    until: hadPaid && !paid ? null : until?.toISOString() ?? null, rawRemaining: !hadPaid && trial ? Math.max(0, TRIAL_RAW_LIMIT - trial.raw_count) : null,
+    ...(paid && weeklyCycle ? { weeklyCredits: String(paid.weekly_credits), resetsAt: weeklyCycle.cycleEnd.toISOString() } : {}),
+    ...(paid?.plan_label ? { planLabel: String(paid.plan_label) } : {}) };
   return { account, status, trial, funding, now, until, hadPaid };
 }
 
@@ -57,7 +87,7 @@ export async function requireAction(db: Transaction, actor: Pick<Principal,'acco
   scope: ManagedScope, options: { ownHold?: boolean; lockedAccount?: Record<string, unknown> } = {}) {
   const current = await entitlement(db, actor.accountId, controls, options.lockedAccount);
   const reason = current.status.reason;
-  if (reason && !(options.ownHold && reason === 'TRIAL_CREDITS_HELD')) throw new ApiError(403, reason);
+  if (reason && !(options.ownHold && (reason === 'TRIAL_CREDITS_HELD' || reason === 'WEEKLY_CREDITS_HELD'))) throw new ApiError(403, reason);
   if (current.funding === 'TRIAL' && current.trial.device_tag !== actor.deviceTag) throw new ApiError(403, 'TRIAL_DEVICE_MISMATCH');
   if ((scope === 'PLAN' || scope === 'ASSESS' || options.ownHold) && controls.pause_ai) throw new ApiError(503, 'MODEL_NOT_AUTHORIZED');
   if (hasAI(scope) && scope !== 'COLLECT_AI' && !options.ownHold && BigInt(current.status.available) === 0n) {

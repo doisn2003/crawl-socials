@@ -93,7 +93,7 @@ app.on('browser-window-created', (_event, window) => {
       assert.equal(trial.available, '100000000');
       await run('window.csd.saveConfig(' + JSON.stringify(savedConfig) + ')');
       await run("document.getElementById('project-auth-dialog').dispatchEvent(new Event('close'))");
-      await until(window, "document.getElementById('managed-balance').textContent.includes('100 credits')", 'PREVIEW_TRIAL_BALANCE_NOT_VISIBLE');
+      await until(window, "document.getElementById('managed-balance').textContent.includes('1.000 credits')", 'PREVIEW_TRIAL_BALANCE_NOT_VISIBLE');
       phase = 'ADMIN';
       const operations = await showAdmin();
       window.setMenu(Menu.buildFromTemplate([{ label: 'Bản thử', submenu: [{ label: 'Mở quản trị', click: () => {
@@ -103,7 +103,7 @@ app.on('browser-window-created', (_event, window) => {
       if (!verify) {
         clearTimeout(startup);
         window.show(); window.focus();
-        console.log('FINDLINK_PREVIEW_READY trial=100 admin=ready');
+        console.log('FINDLINK_PREVIEW_READY trial=1000 admin=ready');
         return;
       }
       phase = 'AI';
@@ -117,7 +117,7 @@ app.on('browser-window-created', (_event, window) => {
       assert.match(await run("document.getElementById('managed-order-description').textContent"), /mô phỏng/);
       await until(window, "window.csd.managed.status().then(status => status.state === 'STARTER')", 'PREVIEW_SEPAY_NOT_APPLIED');
       await run("document.getElementById('managed-order-check').click()");
-      await until(window, "document.getElementById('managed-balance').textContent.includes('50.000 credits')", 'PREVIEW_STARTER_BALANCE_NOT_VISIBLE');
+      await until(window, "document.getElementById('managed-balance').textContent.includes('500.000 credits')", 'PREVIEW_STARTER_BALANCE_NOT_VISIBLE');
       await until(window, "document.getElementById('managed-access-note').textContent.includes('chờ FindLink cấu hình AI')", 'PREVIEW_STARTER_KEY_NOTICE_NOT_VISIBLE');
       await run("document.getElementById('managed-order-close').click()");
       assert.equal(await run("document.getElementById('managed-service-dialog').open"),true);
@@ -125,7 +125,7 @@ app.on('browser-window-created', (_event, window) => {
       await until(window, "document.getElementById('managed-order-dialog').open", 'PREVIEW_TOPUP_NOT_VISIBLE');
       await until(window, "window.csd.managed.status().then(status => status.available === '60000000000')", 'PREVIEW_TOPUP_NOT_APPLIED');
       await run("document.getElementById('managed-order-check').click()");
-      await until(window, "document.getElementById('managed-balance').textContent.includes('60.000 credits')", 'PREVIEW_TOPUP_BALANCE_NOT_VISIBLE');
+      await until(window, "document.getElementById('managed-balance').textContent.includes('600.000 credits')", 'PREVIEW_TOPUP_BALANCE_NOT_VISIBLE');
       await operations.webContents.executeJavaScript("document.getElementById('refresh').click()");
       await until(operations, "document.getElementById('orders-list')?.textContent.includes('Đã xác nhận')", 'PREVIEW_ADMIN_ORDER_NOT_VISIBLE');
       phase = 'PROVIDER_CREDENTIAL';
@@ -140,7 +140,7 @@ app.on('browser-window-created', (_event, window) => {
       await until(operations, "document.getElementById('service-setup').textContent.includes('Starter 1 tài khoản có khóa')", 'PREVIEW_ADMIN_KEY_NOT_ASSIGNED');
       assert.equal(await operations.webContents.executeJavaScript("document.getElementById('model-credential').elements.key.value"), '');
       assert.equal((await run('window.csd.managed.status()')).aiReason, undefined);
-      console.log('FINDLINK_PREVIEW_VERIFIED intro=credits service=dialog trial=100 ai=charged sepay=applied starter=50000 topup=60000 admin=visible starter-key=assigned');
+      console.log('FINDLINK_PREVIEW_VERIFIED intro=credits service=dialog trial=1000 ai=charged sepay=applied starter=500000 topup=600000 admin=visible starter-key=assigned');
       clearTimeout(startup);
       app.quit();
     } catch {

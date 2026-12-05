@@ -1,6 +1,6 @@
 import type { JsonModelRequest, ModelPrice } from '../../application/ports/model-gateway.js';
 import type { ManagedModel } from '../../shared/managed.js';
-import { geminiWireSchema, stableJson } from './gemini-gateway.js';
+import { geminiWireSchema, stableJson } from './gemini-wire-utils.js';
 
 export function managedModelBody(model: ManagedModel, request: JsonModelRequest) {
   if (model === 'deepseek-flash') {

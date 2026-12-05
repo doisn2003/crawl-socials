@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import type { Pool } from 'pg';
-import { writeProjectBackup, type ProjectUpload } from '../infrastructure/projects/postgres.js';
-import { isSavedProjectFile } from '../infrastructure/projects/snapshot.js';
+import { isSavedProjectFile } from '../infrastructure/projects/backup-paths.js';
+import { writeProjectBackup, type ProjectUpload } from '../infrastructure/projects/backup-writer.js';
 import type { CsdProject } from '../shared/projects.js';
 import type { Principal } from './auth.js';
 import { ApiError, bad, hash, hex, integer, lockAccount, policy, record, string, uuid } from './core.js';

@@ -2,10 +2,10 @@ import { Pool, type PoolClient } from 'pg';
 import { PROJECT_SCHEMA_SQL } from '../infrastructure/projects/schema.js';
 
 export type Transaction = PoolClient;
-export const CONTROL_SCHEMA_VERSION = 4;
+export const CONTROL_SCHEMA_VERSION = 5;
 
-export function database(url: string) {
-  const pool = new Pool({ connectionString: url, max: 12, connectionTimeoutMillis: 8000,
+export function database(url: string, max = 12) {
+  const pool = new Pool({ connectionString: url, max, connectionTimeoutMillis: 8000,
     idleTimeoutMillis: 15_000, statement_timeout: 30_000, idle_in_transaction_session_timeout: 15_000 });
   pool.on('error', () => process.stderr.write('FINDLINK_POSTGRES_IDLE_ERROR\n'));
   return pool;
@@ -54,6 +54,12 @@ export async function migrate(pool: Pool) {
     if (!versions.has(4)) {
       await db.query(`ALTER TABLE findlink_control.trial_subjects ADD COLUMN last_raw_report jsonb;
         INSERT INTO findlink_control.migrations(version) VALUES(4);`);
+    }
+    if (!versions.has(5)) {
+      await db.query(`ALTER TABLE findlink_control.subscriptions
+          ADD COLUMN IF NOT EXISTS weekly_credits bigint CHECK (weekly_credits IS NULL OR weekly_credits > 0),
+          ADD COLUMN IF NOT EXISTS plan_label text;
+        INSERT INTO findlink_control.migrations(version) VALUES(5);`);
     }
   });
 }

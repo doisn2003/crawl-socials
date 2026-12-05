@@ -8,5 +8,5 @@
     "rootDir": "src",
     "outDir": "dist"
   },
-  "include": ["src/backend/index.ts"]
+  "include": ["src/backend/index.ts", "src/backend/web-handler.ts"]
 }

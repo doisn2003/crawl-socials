@@ -69,7 +69,7 @@ export function createRunAccess(client: ManagedClient, projectId: string, onDeni
         if (active === current && !failure) active = fresh;
       } catch (error) {
         if (active !== current) return;
-        if (definitive(error) || error instanceof ManagedHttpError && /^TRIAL_|^MODEL_/.test(error.code)) deny(reasonCode(error));
+        if (definitive(error) || error instanceof ManagedHttpError && /^TRIAL_|^MODEL_|^WEEKLY_/.test(error.code)) deny(reasonCode(error));
         else current.nextRenew = performance.now() + 3000;
       }
     })().finally(() => { running = null; });

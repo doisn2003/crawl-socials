@@ -1,0 +1,9 @@
+{
+  "imports": {
+    "pg": "npm:pg@8.23.1",
+    "ajv": "npm:ajv@8.20.0",
+    "js-yaml": "npm:js-yaml@4.3.2",
+    "tldts": "npm:tldts@7.4.19",
+    "franc-min": "npm:franc-min@6.2.0"
+  }
+}

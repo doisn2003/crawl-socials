@@ -1,6 +1,6 @@
 import type { Pool } from 'pg';
 import type { JsonModelResult, ModelPrice } from '../application/ports/model-gateway.js';
-import { modelHash, pricedUsage } from '../infrastructure/llm/gemini-gateway.js';
+import { modelHash, pricedUsage } from '../infrastructure/llm/gemini-wire-utils.js';
 import { managedModelBody, managedModelBound } from '../infrastructure/llm/managed-model-wire.js';
 import { isManagedModel } from '../shared/managed.js';
 import type { Principal } from './auth.js';
@@ -85,7 +85,7 @@ async function boundedResponse(response: Response) {
   } finally { await reader.cancel().catch(() => {}); }
 }
 
-export function createModelQueue(pool: Pool, config: BackendConfig, transport: typeof fetch = fetch) {
+export function createModelQueue(pool: Pool, config: BackendConfig, transport: typeof fetch = fetch, options: { inlineExecution?: boolean | undefined } = {}) {
   async function get(actor: Principal, id: string) {
     const { rows } = await pool.query('SELECT * FROM findlink_control.ai_operations WHERE account_id=$1 AND id=$2', [actor.accountId, id]);
     if (!rows[0]) throw new ApiError(404, 'MODEL_OPERATION_NOT_FOUND');
@@ -94,7 +94,7 @@ export function createModelQueue(pool: Pool, config: BackendConfig, transport: t
 
   async function enqueue(actor: Principal, value: unknown) {
     const body = record(value), leaseId = uuid(body.leaseId), id = hex(body.id);
-    return transaction(pool, async db => {
+    const queued = await transaction(pool, async db => {
       const account = await lockAccount(db, actor.accountId);
       const { rows } = await db.query(`SELECT l.*,r.route_id,r.budget,t.model,t.price FROM findlink_control.leases l
         JOIN findlink_control.runs r ON r.account_id=l.account_id AND r.id=l.run_id
@@ -141,10 +141,15 @@ export function createModelQueue(pool: Pool, config: BackendConfig, transport: t
       }
       return receipt(operation.rows[0]);
     });
+    if (options.inlineExecution && queued.state === 'QUEUED') {
+      await workOnce({ accountId: actor.accountId, id });
+      return get(actor, id);
+    }
+    return queued;
   }
 
-  async function claim() {
-    const candidate = (await pool.query(`SELECT account_id,id FROM findlink_control.ai_operations
+  async function claim(target?: { accountId: string; id: string }) {
+    const candidate = target ?? (await pool.query(`SELECT account_id,id FROM findlink_control.ai_operations
       WHERE state='QUEUED' ORDER BY created_at LIMIT 1`)).rows[0];
     if (!candidate) return null;
     return transaction(pool, async db => {
@@ -180,8 +185,8 @@ export function createModelQueue(pool: Pool, config: BackendConfig, transport: t
     });
   }
 
-  async function workOnce() {
-    const job = await claim();
+  async function workOnce(target?: { accountId: string; id: string }) {
+    const job = await claim(target);
     if (!job) return false;
     const { row, model, credential } = job;
     const start = Date.now();
