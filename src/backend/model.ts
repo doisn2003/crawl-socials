@@ -107,7 +107,7 @@ export function createModelQueue(pool: Pool, config: BackendConfig, transport: t
       const old = (await db.query('SELECT * FROM findlink_control.ai_operations WHERE account_id=$1 AND id=$2', [actor.accountId,id])).rows[0];
       if (old) {
         if (old.request_hash !== hash) throw new ApiError(409, 'MODEL_IDEMPOTENCY_MISMATCH');
-        return receipt(old);
+        return { result: receipt(old), inlineJob: null };
       }
       const unknown = await db.query(`SELECT 1 FROM findlink_control.ai_operations WHERE account_id=$1 AND run_id=$2 AND state='UNKNOWN' LIMIT 1`,
         [actor.accountId, lease.run_id]);
@@ -116,7 +116,7 @@ export function createModelQueue(pool: Pool, config: BackendConfig, transport: t
       const current = await requireAction(db, actor, rules, lease.scope, { lockedAccount: account });
       if (rules.pause_ai || !isManagedModel(lease.model)) throw new ApiError(503, 'MODEL_NOT_AUTHORIZED');
       if (lease.ended_at || +lease.expires_at <= +current.now || lease.epoch !== account.epoch) throw new ApiError(403, 'RUN_LEASE_EXPIRED');
-      await requireModelCredential(db, config, actor.accountId, current.funding, lease.model);
+      const credential = await requireModelCredential(db, config, actor.accountId, current.funding, lease.model);
       const bound = BigInt(managedModelBound(lease.model, request, lease.price as ModelPrice));
       const day = utcDay(current.now), row = { account_id: actor.accountId, run_id: lease.run_id, funding: current.funding, bound, budget: lease.budget };
       await metered(db, row, day, rules);
@@ -125,9 +125,12 @@ export function createModelQueue(pool: Pool, config: BackendConfig, transport: t
         [actor.accountId, current.now, current.funding === 'TRIAL'])).rows;
       const total = grants.reduce((sum, grant) => sum + BigInt(grant.amount) - BigInt(grant.spent) - BigInt(grant.held), 0n);
       if (total < bound) throw new ApiError(402, BigInt(current.status.held) ? 'MODEL_BUDGET_BUSY' : 'MODEL_BUDGET_EXHAUSTED');
-      const operation = await db.query(`INSERT INTO findlink_control.ai_operations(account_id,id,run_id,lease_id,route_id,purpose,request_hash,wire,bound,funding,state,budget_day)
-        VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,'QUEUED',$11) RETURNING *`,
-        [actor.accountId, id, lease.run_id, leaseId, lease.route_id, request.purpose, hash, JSON.stringify(managedModelBody(lease.model, request)), bound.toString(), current.funding, day]);
+      const inline = !!options.inlineExecution;
+      const wire = managedModelBody(lease.model, request);
+      // Serverless mode skips the QUEUED window so external pollers cannot intercept the row.
+      const operation = await db.query(`INSERT INTO findlink_control.ai_operations(account_id,id,run_id,lease_id,route_id,purpose,request_hash,wire,bound,funding,state,started_at,budget_day)
+        VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,${inline ? 'clock_timestamp()' : 'NULL'},$12) RETURNING *`,
+        [actor.accountId, id, lease.run_id, leaseId, lease.route_id, request.purpose, hash, JSON.stringify(wire), bound.toString(), current.funding, inline ? 'DISPATCHING' : 'QUEUED', day]);
       let left = bound;
       for (const grant of grants) {
         if (left === 0n) break;
@@ -139,13 +142,21 @@ export function createModelQueue(pool: Pool, config: BackendConfig, transport: t
         await db.query(`INSERT INTO findlink_control.credit_ledger(account_id,grant_id,operation_id,action,amount) VALUES($1,$2,$3,'HOLD',$4)`,
           [actor.accountId, grant.id, id, hold.toString()]);
       }
-      return receipt(operation.rows[0]);
+      const created = operation.rows[0];
+      return {
+        result: receipt(created),
+        inlineJob: inline ? { row: { ...created, wire, price: lease.price }, model: lease.model, credential } : null,
+      };
     });
-    if (options.inlineExecution && queued.state === 'QUEUED') {
+    if (queued.inlineJob) {
+      await executeClaimed(queued.inlineJob);
+      return get(actor, id);
+    }
+    if (options.inlineExecution && queued.result.state === 'QUEUED') {
       await workOnce({ accountId: actor.accountId, id });
       return get(actor, id);
     }
-    return queued;
+    return queued.result;
   }
 
   async function claim(target?: { accountId: string; id: string }) {
@@ -185,9 +196,7 @@ export function createModelQueue(pool: Pool, config: BackendConfig, transport: t
     });
   }
 
-  async function workOnce(target?: { accountId: string; id: string }) {
-    const job = await claim(target);
-    if (!job) return false;
+  async function executeClaimed(job: { row: Row; model: import('../shared/managed.js').ManagedModel; credential: string }) {
     const { row, model, credential } = job;
     const start = Date.now();
     let raw: string | undefined;
@@ -232,6 +241,12 @@ export function createModelQueue(pool: Pool, config: BackendConfig, transport: t
         [row.account_id, row.id])).rows[0];
       if (locked?.state === 'DISPATCHING') await finalize(db, locked, result, cost, error ?? (cost === null ? 'MODEL_USAGE_UNKNOWN' : null), raw);
     });
+  }
+
+  async function workOnce(target?: { accountId: string; id: string }) {
+    const job = await claim(target);
+    if (!job) return false;
+    await executeClaimed(job);
     return true;
   }
 

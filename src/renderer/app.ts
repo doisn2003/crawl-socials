@@ -327,11 +327,17 @@ function updateControls() {
   element<HTMLButtonElement>('export-xlsx').disabled = !connected || exportBlocked || commandPending || exportPending || !hasResults;
   element<HTMLSelectElement>('export-scope').disabled = !connected || exportBlocked || commandPending || exportPending || !hasResults;
   element<HTMLButtonElement>('open-output').disabled = !connected || !state?.run?.outputDirectory;
-  if (!running && !state?.run && config.opportunity?.enabled) setText('start-help', 'Mục tiêu ' + number(config.opportunity.totalTarget) + ' bài tổng cộng từ các nguồn đã chọn; không chia tỷ lệ mạng.');
-  else if (!running && !state?.run) setText('start-help', !config.keywords.length
-    ? 'Thêm từ khóa và chọn ít nhất một nguồn đã đăng nhập.'
-    : !selected.length ? 'Đăng nhập rồi tick chọn nguồn để bắt đầu thu thập.'
-      : 'Sẵn sàng thu tối thiểu ' + number(config.minimumPosts) + ' bài cho mỗi mạng được chọn.');
+  if (!running && !state?.run) {
+    if (mode === 'OFF' && !config.keywords.length) {
+      setText('start-help', 'Chế độ Không lọc không dùng AI để tách từ khóa. Hãy nhập ít nhất 1 từ khóa (hoặc chọn kế hoạch đã lưu) ở Bước 1 để bắt đầu thu thập.');
+    } else if (!selected.length) {
+      setText('start-help', 'Đăng nhập rồi tick chọn ít nhất một nguồn ở Bước 2 để bắt đầu thu thập.');
+    } else if (config.opportunity?.enabled) {
+      setText('start-help', 'Mục tiêu ' + number(config.opportunity.totalTarget) + ' bài tổng cộng từ các nguồn đã chọn; không chia tỷ lệ mạng.');
+    } else {
+      setText('start-help', 'Sẵn sàng thu tối thiểu ' + number(config.minimumPosts) + ' bài cho mỗi mạng được chọn.');
+    }
+  }
   planner.render();
   projectUi?.render();
 }

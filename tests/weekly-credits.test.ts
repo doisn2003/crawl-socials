@@ -217,10 +217,11 @@ test('createModelQueue with inlineExecution settles DONE synchronously inside en
         return { rows: [grant], rowCount: 1 };
       }
       if (sql.includes('INSERT INTO findlink_control.ai_operations')) {
+        assert.equal(params[10], 'DISPATCHING');
         operation = {
           account_id: params[0], id: params[1], run_id: params[2], lease_id: params[3], route_id: params[4],
           purpose: params[5], request_hash: params[6], wire: JSON.parse(String(params[7])), bound: params[8], funding: params[9],
-          state: 'QUEUED', budget_day: params[10], cost: null, charge: null, result: null, error: null, started_at: null,
+          state: String(params[10]), budget_day: params[11], cost: null, charge: null, result: null, error: null, started_at: now,
         };
         return { rows: [operation], rowCount: 1 };
       }
