@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import fs, { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
-import { createUserConfigStore, parseUserConfig } from '../src/infrastructure/config/user-config.js';
+import { atomicJson, createUserConfigStore, parseUserConfig } from '../src/infrastructure/config/user-config.js';
 
 function temporary(work: (directory: string) => void): void {
   const directory = mkdtempSync(join(tmpdir(), 'csd-user-config-'));
@@ -65,10 +65,41 @@ test('configuration rejects malformed values and unsupported targets before touc
 test('write failure preserves the last saved config; corrupt files fail visibly instead of resetting user input', () => temporary(directory => {
   const file = join(directory, 'user-config.json'), store = createUserConfigStore(directory);
   store.save({ keywords: ['đã lưu'], minimumPosts: 4 });
-  mkdirSync(file + '.next');
-  assert.throws(() => store.save({ keywords: ['chưa lưu'], minimumPosts: 5 }));
+  const originalRename = fs.renameSync;
+  fs.renameSync = ((source: fs.PathLike, target: fs.PathLike) => {
+    if (String(target) === file) throw Object.assign(new Error('ENOSPC: no space left on device'), { code: 'ENOSPC' });
+    return originalRename(source, target);
+  }) as typeof fs.renameSync;
+  try { assert.throws(() => store.save({ keywords: ['chưa lưu'], minimumPosts: 5 }), /ENOSPC/); }
+  finally { fs.renameSync = originalRename; }
   assert.deepEqual(store.read(), { keywords: ['đã lưu'], minimumPosts: 4 });
+  assert.equal(readdirSync(directory).some(name => name.endsWith('.tmp')), false);
   writeFileSync(file, '{broken');
   assert.throws(() => store.read(), /CONFIG_READ_FAILED/);
   assert.equal(readFileSync(file, 'utf8'), '{broken');
+}));
+
+test('atomicJson retries transient Windows EPERM/EBUSY lock errors and cleans up temp files on exhaustion', () => temporary(directory => {
+  const file = join(directory, 'locked.json');
+  const pauses: number[] = [];
+  let renameAttempts = 0;
+  atomicJson(file, { ok: true, count: 42 }, 2, {
+    pause: ms => pauses.push(ms),
+    rename(source, target) {
+      const errCode = ['EPERM', 'EBUSY', 'EACCES'][renameAttempts++];
+      if (errCode) throw Object.assign(new Error(errCode + ': locked'), { code: errCode });
+      fs.renameSync(source, target);
+    },
+  });
+  assert.deepEqual(pauses, [15, 30, 45]);
+  assert.deepEqual(JSON.parse(readFileSync(file, 'utf8')), { ok: true, count: 42 });
+  assert.equal(readdirSync(directory).some(name => name.endsWith('.tmp')), false);
+
+  assert.throws(() => atomicJson(file, { ok: false }, 2, {
+    maxRetries: 2,
+    pause: () => {},
+    rename() { throw Object.assign(new Error('EPERM: permanently locked'), { code: 'EPERM' }); },
+  }), /EPERM/);
+  assert.deepEqual(JSON.parse(readFileSync(file, 'utf8')), { ok: true, count: 42 });
+  assert.equal(readdirSync(directory).some(name => name.endsWith('.tmp')), false);
 }));

@@ -388,3 +388,55 @@ test('RENDERER_CRASHED triggers bounded cooldown recovery and halves automatic c
     assert.equal(task.crashRecoveries, 1);
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
+
+test('transient Windows file-lock errors during heartbeat do not abort queued queries, while persistent errors still surface', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'csd-heartbeat-resilience-'));
+  try {
+    const transientWindows = createWindowScheduler({ sample: () => ({ freeBytes: 12e9, totalBytes: 16e9, cpuBusy: 0 }), staggerMs: 0 });
+    let transientCalls = 0, lockedTicks = 0, lastWorkers = '';
+    const transientResult = await runQueryCollectors({
+      platform: 'facebook',
+      profileId: 'fixture',
+      shouldStop: () => false,
+      onProgress(value) {
+        const snapshot = JSON.stringify(value.workers ?? null);
+        if (snapshot === lastWorkers && lockedTicks < 2) {
+          lockedTicks++;
+          throw Object.assign(new Error('EPERM: transient lock'), { code: 'EPERM' });
+        }
+        lastWorkers = snapshot;
+      },
+      config: { runId: 'heartbeat-transient', output: join(root, 'transient'), queries: ['q1', 'q2', 'q3'], maxMinutes: 10, windowMode: 'AUTO' },
+    }, async () => {
+      transientCalls++;
+      await sleepForTest(60);
+      return { stop_reason: 'SOURCE_EXHAUSTED', summary: { unique: 0 }, session_flush: 'OK' };
+    }, transientWindows, { heartbeatMs: 10 });
+    assert.equal(lockedTicks, 2);
+    assert.equal(transientCalls, 3);
+    assert.equal(transientResult.stop_reason, 'SOURCE_EXHAUSTED');
+    const saved = JSON.parse(readFileSync(join(root, 'transient/runs/heartbeat-transient/query-tasks.json'), 'utf8'));
+    assert.equal(saved.tasks.filter((t: { state: string }) => t.state === 'COMPLETED').length, 3);
+
+    const persistentWindows = createWindowScheduler({ sample: () => ({ freeBytes: 12e9, totalBytes: 16e9, cpuBusy: 0 }), staggerMs: 0 });
+    let lastPersistentWorkers = '';
+    await assert.rejects(() => runQueryCollectors({
+      platform: 'facebook',
+      profileId: 'fixture',
+      shouldStop: () => false,
+      onProgress(value) {
+        const snapshot = JSON.stringify(value.workers ?? null);
+        if (snapshot === lastPersistentWorkers) {
+          throw Object.assign(new Error('ENOSPC: no space left on device'), { code: 'ENOSPC' });
+        }
+        lastPersistentWorkers = snapshot;
+      },
+      config: { runId: 'heartbeat-enospc', output: join(root, 'persistent'), queries: ['p1', 'p2'], maxMinutes: 10, windowMode: 'AUTO' },
+    }, async () => {
+      await sleepForTest(60);
+      return { stop_reason: 'SOURCE_EXHAUSTED', summary: { unique: 0 }, session_flush: 'OK' };
+    }, persistentWindows, { heartbeatMs: 10 }), /ENOSPC/);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});

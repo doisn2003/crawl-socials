@@ -1,4 +1,5 @@
-import { copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import fs, { copyFileSync, existsSync, mkdirSync, readFileSync } from 'node:fs';
+import { randomBytes } from 'node:crypto';
 import { dirname, join } from 'node:path';
 import { MAX_RESULT_TARGET, MAX_RAW_POSTS, MAX_SEARCH_QUERIES } from '../../shared/collection-limits.js';
 import { FILTER_MODES } from '../../shared/filter-policy.js';
@@ -56,10 +57,65 @@ export function parseUserConfig(value: unknown): UserConfig {
   return { ...(v.filterPercent === undefined ? {} : { filterPercent: Number(v.filterPercent) }), ...(limits === undefined ? {} : { spendLimits: { totalUsd: limits.totalUsd!, dailyUsd: limits.dailyUsd! } }), ...(v.performance === undefined ? {} : { performance: v.performance as NonNullable<UserConfig['performance']> }), keywords, minimumPosts: Number(v.minimumPosts), ...(versionTwo ? { schemaVersion: 2 as const, opportunity: parseOpportunityConfig(v.opportunity) } : {}) };
 }
 
-export function atomicJson(file: string, value: unknown) {
+const TRANSIENT_FS_CODES = new Set(['EPERM', 'EBUSY', 'EACCES']);
+const sleepBuffer = typeof SharedArrayBuffer === 'function' ? new Int32Array(new SharedArrayBuffer(4)) : null;
+let tempSeq = 0;
+
+export function isTransientFsError(error: unknown): boolean {
+  const errCode = (error as NodeJS.ErrnoException | null)?.code;
+  return typeof errCode === 'string' && TRANSIENT_FS_CODES.has(errCode);
+}
+
+function pauseSync(ms: number): void {
+  if (sleepBuffer) { Atomics.wait(sleepBuffer, 0, 0, ms); return; }
+  const until = Date.now() + ms;
+  while (Date.now() < until) { /* fallback */ }
+}
+
+/** Write JSON atomically using a unique temp file and bounded retry on transient Windows locks. */
+export function atomicJson(
+  file: string,
+  value: unknown,
+  indent = 2,
+  ops: {
+    writeFile?: typeof fs.writeFileSync;
+    rename?: typeof fs.renameSync;
+    remove?: typeof fs.rmSync;
+    pause?: (ms: number) => void;
+    maxRetries?: number;
+  } = {},
+) {
   mkdirSync(dirname(file), { recursive: true });
-  writeFileSync(file + '.next', JSON.stringify(value, null, 2), { flush: true, mode: 0o600 });
-  renameSync(file + '.next', file);
+  const write = ops.writeFile ?? fs.writeFileSync;
+  const rename = ops.rename ?? fs.renameSync;
+  const remove = ops.remove ?? fs.rmSync;
+  const pause = ops.pause ?? pauseSync;
+  const maxRetries = ops.maxRetries ?? 8;
+  const payload = JSON.stringify(value, null, indent);
+  const temp = `${file}.${process.pid}.${++tempSeq}.${randomBytes(4).toString('hex')}.tmp`;
+  try {
+    for (let attempt = 0; ; attempt++) {
+      try {
+        write(temp, payload, { flush: true, mode: 0o600 });
+        break;
+      } catch (error) {
+        if (!isTransientFsError(error) || attempt >= maxRetries) throw error;
+        pause(Math.min(100, 15 * (attempt + 1)));
+      }
+    }
+    for (let attempt = 0; ; attempt++) {
+      try {
+        rename(temp, file);
+        return;
+      } catch (error) {
+        if (!isTransientFsError(error) || attempt >= maxRetries) throw error;
+        pause(Math.min(100, 15 * (attempt + 1)));
+      }
+    }
+  } catch (error) {
+    try { remove(temp, { force: true }); } catch { /* ignore cleanup error */ }
+    throw error;
+  }
 }
 
 export function createUserConfigStore(directory: string) {
