@@ -2,6 +2,7 @@ node_modules/
 dist/
 release/
 supabase/functions/*/_dist/
+supabase/.temp/
 .test-build/
 .test-build*/
 .build*/

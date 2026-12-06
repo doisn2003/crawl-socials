@@ -1,3 +1,4 @@
+import './node-globals.ts';
 import { backendConfig } from './_dist/backend/config.js';
 import { database } from './_dist/backend/database.js';
 import { createWebBackend } from './_dist/backend/web-handler.js';

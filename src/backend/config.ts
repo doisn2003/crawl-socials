@@ -45,7 +45,12 @@ export function backendConfig(env: NodeJS.ProcessEnv): BackendConfig {
   if (!isIP(host) || !Number.isInteger(port) || port < 1 || port > 65535) throw Error('FINDLINK_BIND_INVALID');
   const encodedKey = env.FINDLINK_LEASE_PRIVATE_KEY;
   if (production && !encodedKey) throw Error('FINDLINK_LEASE_PRIVATE_KEY_REQUIRED');
-  const leaseKey = encodedKey ? createPrivateKey(Buffer.from(encodedKey, 'base64')) : generateKeyPairSync('ed25519').privateKey;
+  const parseLeaseKey = (value: string) => {
+    const raw = Buffer.from(value, 'base64');
+    try { return createPrivateKey({ key: raw, format: 'der', type: 'pkcs8' }); }
+    catch { return createPrivateKey(raw); }
+  };
+  const leaseKey = encodedKey ? parseLeaseKey(encodedKey) : generateKeyPairSync('ed25519').privateKey;
   if (leaseKey.asymmetricKeyType !== 'ed25519') throw Error('FINDLINK_LEASE_PRIVATE_KEY_INVALID');
   const identityKey = required(env, 'FINDLINK_IDENTITY_SECRET');
   if (!/^[a-f0-9]{64,128}$/i.test(identityKey)) throw Error('FINDLINK_IDENTITY_SECRET_INVALID');
