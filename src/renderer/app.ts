@@ -553,6 +553,7 @@ const reasonLabels: Record<string, string> = {
   APP_SHUTDOWN: 'Ứng dụng đã đóng trong khi thu thập.',
   APP_INTERRUPTED: 'Ứng dụng đã đóng trong khi thu thập; dữ liệu đã lưu được giữ lại.',
   SESSION_SAVE_FAILED: 'Không lưu được phiên tài khoản. Bài viết đã thu vẫn được giữ.',
+  PARTIAL_SOURCE_STOPPED: 'Đã dừng sớm sau khi thu được một phần bài; dữ liệu đã được lưu.',
   INTERRUPTED: 'Lượt thu trước bị gián đoạn.'
 };
 function reasonText(reason: string | null) {
@@ -590,6 +591,15 @@ function createProgress(platform: PlatformRun, target: number, refined = false, 
   if (reason) { const note = document.createElement('p'); note.className = 'progress-reason'; note.textContent = reason; card.append(note); }
   return card;
 }
+/** Keep red failure indicators only when the run did not finish or the user must take action. */
+function isActionablePlatformFailure(run: RunState, platform: PlatformRun): boolean {
+  if (platform.state !== 'FAILED') return false;
+  if (run.state !== 'COMPLETED') return true;
+  const rawCount = run.opportunity ? run.opportunity.byPlatform[platform.platform].raw : platform.count;
+  if (rawCount <= 0) return true;
+  const reason = platform.reason ?? '';
+  return /LOGIN_REQUIRED|ACCOUNT_BARRIER|SESSION_SAVE_FAILED|^STORAGE_|CREDITS|BUDGET|QUOTA|MODEL_/.test(reason);
+}
 function renderCollectionProgress(run: RunState) {
   const opportunity = run.opportunity;
   element('collection-progress').hidden = !opportunity;
@@ -607,7 +617,7 @@ function renderCollectionProgress(run: RunState) {
   setText('collection-search-count', number(counts.raw) + ' bài đã tìm');
   setText('collection-search-state', retained ? (run.retained?.status === 'IMPORTING' ? 'Đang đọc dữ liệu đã lưu' : 'Nguồn bài đã lưu')
     : run.state === 'STOPPING' ? 'Đang dừng' : resourceNotice ?? (searching ? 'Đang tìm trên mạng xã hội'
-      : run.platforms.some(source => source.state === 'FAILED') ? 'Có nguồn gặp lỗi' : 'Đã kết thúc tìm bài'));
+      : run.platforms.some(source => isActionablePlatformFailure(run, source)) ? 'Có nguồn gặp lỗi' : 'Đã kết thúc tìm bài'));
   const assessed = counts.suitable + (counts.notSuitable ?? counts.notYet + counts.unrelated);
   setText('collection-filter-count', off ? 'Không lọc' : number(assessed) + ' bài có kết luận');
   setText('collection-filter-state', off ? 'Lưu trực tiếp các bài tìm được'
@@ -640,7 +650,7 @@ function renderRun() {
     renderOpportunities();
     return;
   }
-  const failures = run.platforms.filter(platform => platform.state === 'FAILED').map(platform => platformNames[platform.platform] + ': ' + reasonText(platform.reason));
+  const failures = run.platforms.filter(platform => isActionablePlatformFailure(run, platform)).map(platform => platformNames[platform.platform] + ': ' + reasonText(platform.reason));
   const runError = run.platforms.some(platform => platform.reason === 'RESOURCE_MEMORY_WAIT') ? memoryPauseMessage
     : run.opportunity?.lastError ? reasonText(run.opportunity.lastError)
     : failures.length ? failures.join(' · ') : run.state === 'FAILED' || run.state === 'INTERRUPTED'
@@ -675,10 +685,12 @@ function renderRun() {
       return { ...first, state: status, reason: rows.find(p => !!p.reason)?.reason ?? null };
     }) : run.platforms;
     progress.replaceChildren(...grouped.map(platform => {
+      const displayPlatform = platform.state === 'FAILED' && !isActionablePlatformFailure(run, platform)
+        ? { ...platform, state: 'STOPPED' as const, reason: 'PARTIAL_SOURCE_STOPPED' } : platform;
       const opportunity = run.opportunity;
-      if (!opportunity) return createProgress(platform, run.minimumPosts);
+      if (!opportunity) return createProgress(displayPlatform, run.minimumPosts);
       const source = opportunity.byPlatform[platform.platform], filtered = opportunity.filterMode !== 'OFF';
-      const card = createProgress({ ...platform, count: filtered ? source.suitable : source.raw }, targets![platform.platform],
+      const card = createProgress({ ...displayPlatform, count: filtered ? source.suitable : source.raw }, targets![platform.platform],
         filtered, opportunity.resultPolicy === 'GLOBAL_FIRST_QUALIFIED');
       if (filtered) {
         const found = document.createElement('p'); found.className = 'source-raw-count';

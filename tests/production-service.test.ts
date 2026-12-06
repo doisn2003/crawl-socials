@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { randomUUID } from 'node:crypto';
-import { mkdirSync, mkdtempSync, readFileSync, rmdirSync, rmSync, writeFileSync } from 'node:fs';
+import fs, { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
 import { createProductionService } from '../src/application/production-service.js';
@@ -418,9 +418,13 @@ test('restart marks an unfinished run interrupted and recovers committed JSONL w
 test('initial persistence failure releases the start lock so the user can retry', async () => temporary(async directory => {
   const service = createProductionService({ directory, version: 'test', host: hostWithProfiles().host, collect: completed });
   service.saveConfig({ keywords: ['x'], minimumPosts: 1 });
-  const obstruction = join(directory, 'latest-run.json.next'); mkdirSync(obstruction);
-  await assert.rejects(service.start({ profiles: [selection[0]] }));
-  rmdirSync(obstruction);
+  const latestFile = join(directory, 'latest-run.json'), originalRename = fs.renameSync;
+  fs.renameSync = ((source: fs.PathLike, target: fs.PathLike) => {
+    if (String(target) === latestFile) throw Object.assign(new Error('ENOSPC: no space left on device'), { code: 'ENOSPC' });
+    return originalRename(source, target);
+  }) as typeof fs.renameSync;
+  try { await assert.rejects(service.start({ profiles: [selection[0]] }), /ENOSPC/); }
+  finally { fs.renameSync = originalRename; }
   assert.equal((await service.getState()).run, null);
   service.saveConfig({ keywords: ['retry'], minimumPosts: 1 });
   await service.start({ profiles: [selection[0]] }); await service.settled();
@@ -429,11 +433,15 @@ test('initial persistence failure releases the start lock so the user can retry'
 
 test('a progress persistence exception is surfaced as a failed source while committed records remain exportable', async () => temporary(async directory => {
   const service = createProductionService({ directory, version: 'test', host: hostWithProfiles().host, collect: async input => {
-    posts(input, 1); const obstruction = join(directory, 'latest-run.json.next'); mkdirSync(obstruction);
+    posts(input, 1); const latestFile = join(directory, 'latest-run.json'), originalRename = fs.renameSync;
+    fs.renameSync = ((source: fs.PathLike, target: fs.PathLike) => {
+      if (String(target) === latestFile) throw Object.assign(new Error('ENOSPC: no space left on device'), { code: 'ENOSPC' });
+      return originalRename(source, target);
+    }) as typeof fs.renameSync;
     let failure: unknown;
     try { input.onProgress({ total: 1 }); }
     catch (error) { failure = error; }
-    finally { rmdirSync(obstruction); }
+    finally { fs.renameSync = originalRename; }
     assert.ok(failure, 'progress persistence errors must not be swallowed');
     throw Error('PERSISTENCE_FAILED');
   } });

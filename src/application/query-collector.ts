@@ -2,7 +2,7 @@ import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { createHash } from 'node:crypto';
 import type { CollectorInput, CollectorReceipt } from './production-service.js';
-import { atomicJson } from '../infrastructure/config/user-config.js';
+import { atomicJson, isTransientFsError } from '../infrastructure/config/user-config.js';
 import { createFacebookCollectorStore } from '../infrastructure/browser/facebook-collector-store.js';
 import { createThreadsCollectorStore } from '../infrastructure/browser/threads-collector-store.js';
 import { sharedWindows, type createWindowScheduler } from './window-scheduler.js';
@@ -17,7 +17,7 @@ const COLLECTOR_REVISION = 'offscreen-rendering-v1';
 
 export async function runQueryCollectors(input: CollectorInput, collect: (input: CollectorInput, worker: string | null) => Promise<CollectorReceipt>,
   windows: ReturnType<typeof createWindowScheduler> = sharedWindows,
-  runtime: { now?: () => number; sleep?: (ms: number) => Promise<unknown> } = {}): Promise<CollectorReceipt> {
+  runtime: { now?: () => number; sleep?: (ms: number) => Promise<unknown>; heartbeatMs?: number } = {}): Promise<CollectorReceipt> {
   const now = runtime.now ?? Date.now, wait = runtime.sleep ?? sleep;
   const queries = input.config.queries as string[], output = String(input.config.output), runId = String(input.config.runId);
   if (!Array.isArray(queries) || !queries.length || queries.length > MAX_SEARCH_QUERIES || queries.some(q => typeof q !== 'string' || !q.trim() || q.length > 200)
@@ -72,11 +72,14 @@ export async function runQueryCollectors(input: CollectorInput, collect: (input:
   await expand(true);
   // Every task gets a bounded first turn; productive windows may keep one extra warm slice.
   // Keep resource waits visible/durable even when no child has ever been admitted.
-  let heartbeatError: unknown;
+  let heartbeatError: unknown, consecutiveHeartbeatFailures = 0;
   const heartbeat = setInterval(() => {
-    try { publish(); }
-    catch (error) { heartbeatError = error; barrier ??= code(error); }
-  }, 2000);
+    try { publish(); consecutiveHeartbeatFailures = 0; }
+    catch (error) {
+      if (isTransientFsError(error) && ++consecutiveHeartbeatFailures < 5) return;
+      heartbeatError = error; barrier ??= code(error);
+    }
+  }, runtime.heartbeatMs ?? 2000);
   try {
   while (tasks.some(t => t.state === 'QUEUED' || t.state === 'COOLDOWN') && !stopReason()) {
     for (const task of tasks) if (task.state === 'COOLDOWN' && (task.retryAt ?? 0) <= now()) { task.state = 'QUEUED'; task.retryAt = null; }
@@ -173,7 +176,11 @@ export async function runQueryCollectors(input: CollectorInput, collect: (input:
           task.state = ['USER_STOP', 'RUN_DEADLINE', 'INTENT_TARGET_REACHED', 'RAW_BUDGET_REACHED', 'RESOURCE_MEMORY_WAIT'].includes(task.reason) ? 'STOPPED' : 'FAILED';
         }
       }
-      finally { if (taskStarted) task.elapsedMs = (task.elapsedMs ?? 0) + now() - taskStarted; lease?.release(); publish(); }
+      finally {
+        if (taskStarted) task.elapsedMs = (task.elapsedMs ?? 0) + now() - taskStarted;
+        lease?.release();
+        try { publish(); } catch (error) { if (!isTransientFsError(error)) throw error; }
+      }
     }));
     // Each completed round can consume or request the next shared, durably bounded query wave.
     await expand();
