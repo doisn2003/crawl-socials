@@ -203,6 +203,9 @@ export function bindManagedStarter(api: ManagedApi | undefined, changed: () => v
 
   return {
     render, refresh,
+    status: () => status,
+    weeklyBudgetUsd: () => status && status.state !== 'UNAVAILABLE' && status.weeklyCredits && Number(status.weeklyCredits) > 0
+      ? Number(status.weeklyCredits) / 1e9 : null,
     enabled: (value: boolean) => {
       if (enabled === value) return;
       enabled = value;

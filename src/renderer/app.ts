@@ -168,6 +168,7 @@ function readConfig(): UserConfig {
     } : {})
   };
 }
+const weeklyCapUsd = () => managedUi.weeklyBudgetUsd();
 function validateConfig(value: UserConfig): string {
   if (value.spendLimits && ![value.spendLimits.totalUsd, value.spendLimits.dailyUsd].every(limit => Number.isFinite(limit) && limit >= 0 && limit <= 10000))
     return 'Kiểm tra trần chi tiêu AI cộng dồn và mỗi ngày trong Cấu hình nâng cao.';
@@ -177,11 +178,12 @@ function validateConfig(value: UserConfig): string {
     return 'Mục tiêu phải là số nguyên từ 1 đến 5.000 bài cho mỗi mạng.';
   if (value.opportunity) {
     const o = value.opportunity;
+    const maxBudgetUsd = weeklyCapUsd() ?? 30;
     if (o.enabled && o.filterMode !== 'OFF' && !o.prompt.trim()) return 'Hãy mô tả cuộc thảo luận bạn muốn tìm.';
     if (!Number.isSafeInteger(o.totalTarget) || o.totalTarget < 1 || o.totalTarget > MAX_RESULT_TARGET) return 'Số bài muốn nhận phải từ 1 đến 5.000.';
     if (!Number.isSafeInteger(o.rawCap) || o.rawCap < o.totalTarget || o.rawCap > MAX_RAW_POSTS) return 'Số bài tìm tối đa cần ít nhất bằng số bài muốn nhận và không quá 50.000.';
-    if (!Number.isFinite(o.budgetUsd) || (o.filterMode === 'OFF' ? o.budgetUsd !== 0 : o.budgetUsd <= 0) || o.budgetUsd > 30)
-      return `Ngân sách AI cần lớn hơn 0 và không quá ${formatCredits(30)}.`;
+    if (!Number.isFinite(o.budgetUsd) || (o.filterMode === 'OFF' ? o.budgetUsd !== 0 : o.budgetUsd <= 0) || o.budgetUsd > maxBudgetUsd)
+      return `Ngân sách AI cần lớn hơn 0 và không quá ${formatCredits(maxBudgetUsd)}.`;
   }
   return '';
 }
@@ -295,10 +297,31 @@ function updateControls() {
   reuse.disabled = !connected || running || commandPending || !plans.length;
   minimumPosts.closest<HTMLElement>('.field')!.hidden = true;
   modelBudget.disabled ||= currentFilter() === 'OFF';
+  const weeklyUsd = weeklyCapUsd();
+  const managedStatus = managedUi.status();
+  if (weeklyUsd !== null) {
+    const maxRunCredits = Math.round(weeklyUsd * CREDITS_PER_USD);
+    modelBudget.max = String(maxRunCredits);
+    if (document.activeElement !== modelBudget && Number(modelBudget.value) > maxRunCredits) {
+      modelBudget.value = String(maxRunCredits);
+    }
+  } else {
+    modelBudget.max = '300000';
+  }
   collectComments.disabled ||= mode === 'OFF';
   setText('filter-mode-help', { OFF: 'Lấy bài đã tìm được, chưa đánh giá; không gọi AI.', CONSISTENT: 'Tìm rộng cả bối cảnh, sở thích và cơ hội gián tiếp; loại quảng cáo và bài lạc đề.', STANDARD: 'Giữ nhu cầu, vấn đề, tâm sự, mong muốn, trải nghiệm và thảo luận liên quan.', QUALITY: 'Chỉ giữ bài có căn cứ rõ ràng, đáp ứng đúng yêu cầu và có giá trị cụ thể cho mục tiêu tìm kiếm.' }[mode]);
   const money = state?.spending;
-  setText('spend-status', money ? 'Đã dùng ' + formatCredits(money.measuredUsd) + ' · Đang giữ ' + formatCredits(money.heldUsd) + ' · Còn ' + formatCredits(money.remainingUsd) + ' theo giới hạn của máy' : '');
+  const machineControls = element('machine-spend-controls');
+  if (weeklyUsd !== null && managedStatus && managedStatus.state !== 'UNAVAILABLE') {
+    machineControls.hidden = true;
+    const spentUsd = Number(managedStatus.spent) / 1e9;
+    const heldUsd = Number(managedStatus.held) / 1e9;
+    const availUsd = Number(managedStatus.available) / 1e9;
+    setText('spend-status', 'Đã dùng tuần này ' + formatCredits(spentUsd) + ' · Đang giữ ' + formatCredits(heldUsd) + ' · Còn ' + formatCredits(availUsd) + ' / ' + formatCredits(weeklyUsd) + ' (hồi lại mỗi tuần)');
+  } else {
+    machineControls.hidden = false;
+    setText('spend-status', money ? 'Đã dùng ' + formatCredits(money.measuredUsd) + ' · Đang giữ ' + formatCredits(money.heldUsd) + ' · Còn ' + formatCredits(money.remainingUsd) + ' theo giới hạn của máy' : '');
+  }
   const config = readConfig();
   const selected = selectableProfiles();
   setText('keyword-count', config.keywords.length ? number(config.keywords.length) + ' từ khóa' : '');
@@ -733,11 +756,13 @@ function renderOpportunities() {
   }
   element('preview-wrapper').hidden = true; element('empty-result').hidden = true;
   const counts = opportunity.counts;
+  const weeklyUsd = weeklyCapUsd();
+  const displayBudgetUsd = weeklyUsd !== null ? Math.min(opportunity.budgetUsd, weeklyUsd) : opportunity.budgetUsd;
   setText('result-count', number(opportunity.targetCount ?? counts.suitable) + ' / ' + number(opportunity.totalTarget) + (opportunity.filterMode === 'OFF' ? ' BÀI CHƯA ĐÁNH GIÁ' : ' BÀI ĐƯỢC NHẬN'));
   setText('opportunity-summary', number(counts.raw) + ' bài đã tìm · ' + number(counts.comments) + ' bình luận'
     + (counts.pending ? ' · ' + number(counts.pending) + (opportunity.filterMode === 'OFF' ? ' bài chưa đánh giá' : ' bài chưa có kết luận') : '')
     + ' · Đã dùng ' + formatCredits(opportunity.costUsd)
-    + (opportunity.usageUnknown ? ' · Tối đa ' + formatCredits(opportunity.costUpperUsd) : '') + ' / ' + formatCredits(opportunity.budgetUsd)
+    + (opportunity.usageUnknown ? ' · Tối đa ' + formatCredits(opportunity.costUpperUsd) : '') + ' / ' + formatCredits(displayBudgetUsd)
     + (opportunity.resultPolicy === 'GLOBAL_FIRST_QUALIFIED' || opportunity.evaluationPolicy === 'GOAL_EVIDENCE' ? '' : ' · Kết quả cũ: cần lọc lại để áp dụng cách đánh giá mới.'));
   if (opportunity.commentsPending) element('opportunity-summary').textContent += ' · ' + number(opportunity.commentsPending) + ' bài chờ đọc bình luận';
   if (opportunity.commentsFailed) element('opportunity-summary').textContent += ' · ' + number(opportunity.commentsFailed) + ' bài lỗi khi đọc bình luận';
@@ -880,7 +905,7 @@ function configChanged() {
   setError('config-error', ''); updateControls();
 }
 const geminiKeyUi = bindGeminiKeySettings(window.csd.geminiKey, () => commandPending || active() || !!state?.campaignDraftPreparing);
-const managedUi = bindManagedStarter(window.csd.managed, updateControls, () => commandPending || active() || exportPending);
+const managedUi = bindManagedStarter(window.csd.managed, () => { updateControls(); renderOpportunities(); }, () => commandPending || active() || exportPending);
 function startSignature() { return JSON.stringify([readConfig(), selectableProfiles()]); }
 async function collectFromCurrentPlan() {
   const config = readConfig(), selected = selectableProfiles();

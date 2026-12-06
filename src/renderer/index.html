@@ -373,17 +373,19 @@
                 <input id="model-budget" type="number" min="10" max="300000" step="10" value="30000" disabled>
               </label>
             </div>
-            <h4>Giới hạn tiền AI trên máy này</h4>
-            <p class="helper">Các lượt dùng chung trần cộng dồn và trần mỗi ngày. FindLink ghi lại tiền đã dùng khi tạo lượt mới. Đặt một trần bằng 0 để tắt các lượt gọi AI.</p>
-            <div class="opportunity-limits limits-compact">
-              <label class="metric-box">
-                <span class="metric-label">Trần cộng dồn (credits)</span>
-                <input id="spend-total" type="number" min="0" max="10000000" step="10" value="300000" disabled>
-              </label>
-              <label class="metric-box">
-                <span class="metric-label">Trần mỗi ngày (credits)</span>
-                <input id="spend-daily" type="number" min="0" max="10000000" step="10" value="60000" disabled>
-              </label>
+            <div id="machine-spend-controls">
+              <h4>Giới hạn tiền AI trên máy này</h4>
+              <p class="helper">Các lượt dùng chung trần cộng dồn và trần mỗi ngày. FindLink ghi lại tiền đã dùng khi tạo lượt mới. Đặt một trần bằng 0 để tắt các lượt gọi AI.</p>
+              <div class="opportunity-limits limits-compact">
+                <label class="metric-box">
+                  <span class="metric-label">Trần cộng dồn (credits)</span>
+                  <input id="spend-total" type="number" min="0" max="10000000" step="10" value="300000" disabled>
+                </label>
+                <label class="metric-box">
+                  <span class="metric-label">Trần mỗi ngày (credits)</span>
+                  <input id="spend-daily" type="number" min="0" max="10000000" step="10" value="60000" disabled>
+                </label>
+              </div>
             </div>
             <p id="spend-status" class="helper spend-status-pill"></p>
 

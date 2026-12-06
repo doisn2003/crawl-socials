@@ -168,6 +168,10 @@ if (!process.versions.electron) {
         assert.equal(await run("document.getElementById('managed-credit-meter').hidden"), false);
         assert.match(await run("document.getElementById('managed-reset-info').textContent"), /Hồi lại 10\.000 credits/);
         assert.equal(await run("document.querySelector('#managed-service-dialog .service-offers').hidden"), true);
+        assert.equal(await run("document.getElementById('model-budget').max"), '10000');
+        assert.equal(await run("document.getElementById('model-budget').value"), '10000');
+        assert.equal(await run("document.getElementById('machine-spend-controls').hidden"), true);
+        assert.match(await run("document.getElementById('spend-status').textContent"), /Đã dùng tuần này 7\.500 credits.*Còn 2\.500 credits \/ 10\.000 credits/);
         await run("document.getElementById('managed-service-dialog').close()");
         entitlementOverride = { ...entitlementOverride, reason: 'WEEKLY_CREDITS_EXHAUSTED', available: '0', spent: '1000000000' };
         await run("document.getElementById('managed-service-open').click()");
