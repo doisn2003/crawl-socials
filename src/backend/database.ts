@@ -2,7 +2,7 @@ import { Pool, type PoolClient } from 'pg';
 import { PROJECT_SCHEMA_SQL } from '../infrastructure/projects/schema.js';
 
 export type Transaction = PoolClient;
-export const CONTROL_SCHEMA_VERSION = 5;
+export const CONTROL_SCHEMA_VERSION = 6;
 
 export function database(url: string, max = 12) {
   const pool = new Pool({ connectionString: url, max, connectionTimeoutMillis: 8000,
@@ -60,6 +60,11 @@ export async function migrate(pool: Pool) {
           ADD COLUMN IF NOT EXISTS weekly_credits bigint CHECK (weekly_credits IS NULL OR weekly_credits > 0),
           ADD COLUMN IF NOT EXISTS plan_label text;
         INSERT INTO findlink_control.migrations(version) VALUES(5);`);
+    }
+    if (!versions.has(6)) {
+      await db.query(`ALTER TABLE findlink_control.accounts
+          ADD COLUMN IF NOT EXISTS max_devices integer NOT NULL DEFAULT 2 CHECK (max_devices >= 1);
+        INSERT INTO findlink_control.migrations(version) VALUES(6) ON CONFLICT DO NOTHING;`);
     }
   });
 }

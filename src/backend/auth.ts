@@ -108,7 +108,8 @@ export function createAuth(pool: Pool, config: BackendConfig) {
         if (deviceId?.revoked_at) throw new ApiError(403, 'DEVICE_REVOKED');
         if (!deviceId) {
           const count = (await db.query('SELECT count(*)::int AS n FROM findlink_control.devices WHERE account_id=$1 AND revoked_at IS NULL', [accountId])).rows[0].n;
-          if (count >= 2) throw new ApiError(403, 'DEVICE_LIMIT_REACHED');
+          const maxDevices = Number.isSafeInteger(Number(account.max_devices)) && Number(account.max_devices) >= 1 ? Number(account.max_devices) : 2;
+          if (count >= maxDevices) throw new ApiError(403, 'DEVICE_LIMIT_REACHED');
           deviceId = { id: randomUUID() };
           await db.query('INSERT INTO findlink_control.devices(id,account_id,key_hash) VALUES($1,$2,$3)', [deviceId.id, accountId, key]);
         }
