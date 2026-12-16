@@ -27,6 +27,7 @@ import { importRetainedData, prepareRetainedImport, readRetainedImport } from '.
 import type { RetainedImportState } from './retained-data-service.js';
 import type { CoverageExpansionRequest } from './coverage-queries.js';
 import { presentSavedAssessmentExport, restoreAssessmentProgress } from './saved-assessment-progress.js';
+import { distributeProfileQueries, validateQueryDistributionPreferences, type QueryDistributionPreferences } from '../domain/query-distribution.js';
 
 export interface ProductionHost {
   list(): Promise<(BrowserProfile & { open: boolean; persistenceError: string | null })[]>;
@@ -441,25 +442,42 @@ export function createProductionService(input: {
       const commentsEnabled = enabled && !postOnly;
       const keywordCommentsEnabled = enabled && postOnly && !!input.withKeywordCommentWindow;
       if (keywordCommentsEnabled) pipeline!.startKeywordComments();
-      // Start every selected source before awaiting completion. A source failure must
-      // never release the run lock while another collector is still using its profile.
-      const outcomes = await Promise.allSettled(currentRun.platforms.map(async item => {
+      const distributionFile = join(currentRun.outputDirectory, 'opportunity', 'query-distribution.json');
+      let distributionPrefs: QueryDistributionPreferences | null = null;
+      if (existsSync(distributionFile)) {
+        try {
+          const raw = JSON.parse(readFileSync(distributionFile, 'utf8')) as Record<string, unknown>;
+          const { schemaVersion: _sv, ...rest } = raw;
+          distributionPrefs = validateQueryDistributionPreferences(rest);
+        } catch { distributionPrefs = null; }
+      }
+      const queriesByProfile = new Map<string, string[]>();
+      for (const platform of [...new Set(currentRun.platforms.map(p => p.platform))]) {
+        const baseQueries = pipeline ? pipeline.queries(platform) : [...currentRun.keywords];
+        const profileIds = currentRun.platforms.filter(p => p.platform === platform && p.profileId).map(p => p.profileId!);
+        const allocated = distributeProfileQueries({ platform, queries: baseQueries, profileIds, preferences: distributionPrefs });
+        for (const [profileId, list] of allocated.entries()) queriesByProfile.set(`${platform}:${profileId}`, list);
+      }
+      const remainingByPlatform = new Map<Platform, number>();
+      for (const item of currentRun.platforms) remainingByPlatform.set(item.platform, (remainingByPlatform.get(item.platform) ?? 0) + 1);
+      const runAccount = async (item: RunState['platforms'][number], resumeAccount: boolean) => {
         try {
           if (stopped) throw Error('USER_STOP');
           // Resume the saved AI backlog without reopening search windows when
           // discovery has already reached its global raw/accepted target.
-          const existingLimit = resume ? pipeline?.discoveryStopReason(item.platform) : null;
+          const existingLimit = resumeAccount ? pipeline?.discoveryStopReason(item.platform) : null;
           if (existingLimit) {
             item.count = accountRows(item).length; item.state = 'STOPPED'; item.reason = existingLimit; saveRun(); return;
           }
           item.state = 'RUNNING'; delete item.resources; saveRun();
           const output = accountDirectory(currentRun, item);
-          const queries = pipeline ? pipeline.queries(item.platform) : [...currentRun.keywords];
+          const queries = (item.profileId ? queriesByProfile.get(`${item.platform}:${item.profileId}`) : undefined)
+            ?? (pipeline ? pipeline.queries(item.platform) : [...currentRun.keywords]);
           // Each source may use the remaining global discovery allowance. Output mix is enforced
           // by qualified conversation counts, never by an assumed source-specific raw yield.
           const rawTarget = pipeline ? pipeline.runtimeLimits?.effective_raw_cap ?? pipeline.campaign.budget.raw_cap : currentRun.minimumPosts;
           const configFile = join(output, 'config.json');
-          let config: Record<string, unknown> = resume && existsSync(configFile) ? JSON.parse(readFileSync(configFile, 'utf8')) as Record<string, unknown> :
+          let config: Record<string, unknown> = resumeAccount && existsSync(configFile) ? JSON.parse(readFileSync(configFile, 'utf8')) as Record<string, unknown> :
             { runId: currentRun.collectionLayout === 'PROFILE_QUERY_V2'
                 ? 'crawl-' + createHash('sha256').update(currentRun.id + ':' + item.platform + ':' + item.profileId).digest('hex').slice(0, 24)
                 : currentRun.id + '-' + item.platform, output, queries,
@@ -469,8 +487,8 @@ export function createProductionService(input: {
             ...(pipeline ? { includeContextCandidates: true } : {}),
             ...(timeWindow ? { publishedAfter: timeWindow.after, publishedBefore: timeWindow.before } : {}),
             ...(item.platform === 'facebook' ? { targetNewRecords: rawTarget } : { targetTotal: rawTarget, modes: timeWindow ? ['recent', 'top'] : ['top', 'recent'], ...(pipeline ? { interleaveModes: true } : {}) }) };
-          let collectorResume = resume;
-          if (pipeline && resume) {
+          let collectorResume = resumeAccount;
+          if (pipeline && resumeAccount) {
             const attempt = prepareDiscoveryAttempt({ config, platform: item.platform, cumulativeRawCount: accountRows(item).length,
               allocationTotal: item.platform === 'threads' ? Number(config.targetTotal) : rawTarget });
             if (attempt.kind === 'ALLOCATION_COMPLETE') { item.count = accountRows(item).length; item.state = 'STOPPED'; item.reason = 'RAW_BUDGET_REACHED'; saveRun(); return; }
@@ -498,7 +516,7 @@ export function createProductionService(input: {
               if (Date.now() - lastSaved > 1500) { saveRun(); lastSaved = Date.now(); }
             } });
           item.count = accountRows(item).length; item.reason = receipt.stop_reason;
-          const regular = ['TARGET_REACHED', 'INTENT_TARGET_REACHED', 'RAW_BUDGET_REACHED', 'MODEL_PAUSED', 'QUERY_BUDGET_COMPLETE', 'REPLAY_BUDGET_REACHED', 'SOURCE_EXHAUSTED', 'NO_PROGRESS', 'USER_STOP', 'RUN_DEADLINE', 'WINDOW_CLOSED', 'RESOURCE_MEMORY_WAIT', 'RESOURCE_YIELD'];
+          const regular = ['TARGET_REACHED', 'INTENT_TARGET_REACHED', 'RAW_BUDGET_REACHED', 'RAW_PLATFORM_SOFT_CAP_REACHED', 'MODEL_PAUSED', 'QUERY_BUDGET_COMPLETE', 'REPLAY_BUDGET_REACHED', 'SOURCE_EXHAUSTED', 'NO_PROGRESS', 'USER_STOP', 'RUN_DEADLINE', 'WINDOW_CLOSED', 'RESOURCE_MEMORY_WAIT', 'RESOURCE_YIELD'];
           item.state = !regular.includes(item.reason) && !storageStopped(item.reason) ? 'FAILED' : !pipeline && !storageStopped(item.reason) && item.count >= currentRun.minimumPosts ? 'COMPLETED' : 'STOPPED';
           if (receipt.session_flush && receipt.session_flush !== 'OK') { item.state = 'FAILED'; item.reason = 'SESSION_SAVE_FAILED'; }
           if (item.profileId && /ACCOUNT_BARRIER|LOGIN_REQUIRED/.test(item.reason)) blockedProfiles.add(item.profileId);
@@ -515,8 +533,29 @@ export function createProductionService(input: {
           query: String(row.query || ''), link: String(row.observed_post_url || row.post_url || ''), previouslyCollected: row.previouslyCollected === true,
         });
         saveRun();
+      };
+      // Start every selected source before awaiting completion. A source failure must
+      // never release the run lock while another collector is still using its profile.
+      const outcomes = await Promise.allSettled(currentRun.platforms.map(async item => {
+        try { await runAccount(item, resume); }
+        finally {
+          const left = (remainingByPlatform.get(item.platform) ?? 1) - 1;
+          remainingByPlatform.set(item.platform, left);
+          if (left <= 0) pipeline?.markPlatformDiscoveryDone?.(item.platform);
+        }
       }));
       await ingestion;
+      // Elastic overflow: if one platform paused early at its soft raw cap while another
+      // platform finished without exhausting global rawCap or reaching the suitable target,
+      // resume the soft-capped account(s) to consume the unused raw allowance.
+      if (pipeline && !stopped && !pipeline.targetReached()) {
+        const overflow = currentRun.platforms.filter(item =>
+          item.reason === 'RAW_PLATFORM_SOFT_CAP_REACHED' && pipeline!.discoveryStopReason(item.platform) === null);
+        if (overflow.length) {
+          await Promise.allSettled(overflow.map(item => runAccount(item, true)));
+          await ingestion;
+        }
+      }
       for (const [index, outcome] of outcomes.entries()) {
         if (outcome.status === 'rejected') {
           const item = currentRun.platforms[index]!;
@@ -528,7 +567,7 @@ export function createProductionService(input: {
         // Search may hit its limit in the middle of a query. Give queued comment work a bounded final turn.
         // User Stop, closed windows, account barriers and deadlines never reopen a profile here.
         if (commentsEnabled && !stopped && !storageLimited && input.withConversationWindow) {
-          const allowed = new Set(['TARGET_REACHED', 'INTENT_TARGET_REACHED', 'RAW_BUDGET_REACHED', 'QUERY_BUDGET_COMPLETE', 'REPLAY_BUDGET_REACHED', 'SOURCE_EXHAUSTED', 'NO_PROGRESS']);
+          const allowed = new Set(['TARGET_REACHED', 'INTENT_TARGET_REACHED', 'RAW_BUDGET_REACHED', 'RAW_PLATFORM_SOFT_CAP_REACHED', 'QUERY_BUDGET_COMPLETE', 'REPLAY_BUDGET_REACHED', 'SOURCE_EXHAUSTED', 'NO_PROGRESS']);
           await Promise.allSettled(currentRun.platforms.filter(item => allowed.has(item.reason ?? '')).map(async item => {
             try {
               if (!item.profileId) throw Error('PROFILE_NOT_FOUND');

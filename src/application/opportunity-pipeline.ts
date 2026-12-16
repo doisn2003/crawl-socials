@@ -73,6 +73,8 @@ export interface OpportunityPipelineInput {
   /** Project-wide identities and completed assessments shared by its runs. */
   projectDirectory?: string;
   excludedRootKeys?: string[];
+  /** Soft cap share (0.1..1.0, default 0.65) per platform while 2+ platforms are actively collecting. */
+  platformSoftRawShare?: number;
 }
 type Row = Record<string, unknown>;
 const safeCode = (error: unknown) => error instanceof Error && /^[A-Z][A-Z0-9_]{1,100}$/.test(error.message) ? error.message : 'PIPELINE_FAILED';
@@ -226,6 +228,9 @@ export async function createOpportunityPipeline(input: OpportunityPipelineInput)
   let storageStopReason: string | null = null, storageUsage: StorageUsage | null = null, storageWork: Promise<void> | null = null;
   const activeEnrich = new Set<string>();
   const enrichmentBlocked = new Set<Platform>();
+  const activeDiscoveryPlatforms = new Set<Platform>(input.platforms);
+  const platformSoftRawShare = typeof input.platformSoftRawShare === 'number' && Number.isFinite(input.platformSoftRawShare) && input.platformSoftRawShare >= 0.1 && input.platformSoftRawShare <= 1
+    ? input.platformSoftRawShare : 0.65;
   let progress: OpportunityProgress = { campaignId: campaign.campaign_id, totalTarget: campaign.suitable_target,
     ...(rebuild ? { filterMode: input.config.filterMode!, resultPolicy: 'GLOBAL_FIRST_QUALIFIED' as const } : {}),
     evaluationPolicy: campaign.filter_version === GOAL_FILTER_VERSION ? 'GOAL_EVIDENCE' : 'LEGACY',
@@ -734,7 +739,14 @@ export async function createOpportunityPipeline(input: OpportunityPipelineInput)
     if (modelHalted && !rebuild) return 'MODEL_PAUSED';
     if (progress.counts.raw >= runtimeLimits.effective_raw_cap) return 'RAW_BUDGET_REACHED';
     if (targetReached() || progress.byPlatform[platform].suitable >= platformTargets[platform]) return 'INTENT_TARGET_REACHED';
+    if (rebuild && activeDiscoveryPlatforms.size >= 2 && activeDiscoveryPlatforms.has(platform) && platformSoftRawShare < 1) {
+      const softCap = Math.max(1, Math.ceil(runtimeLimits.effective_raw_cap * platformSoftRawShare));
+      if (progress.byPlatform[platform].raw >= softCap) return 'RAW_PLATFORM_SOFT_CAP_REACHED';
+    }
     return null;
+  }
+  function markPlatformDiscoveryDone(platform: Platform): void {
+    activeDiscoveryPlatforms.delete(platform);
   }
   async function backpressure(): Promise<void> {
     if (retained || stopped || closed || storageStopReason) return;
@@ -789,7 +801,7 @@ export async function createOpportunityPipeline(input: OpportunityPipelineInput)
         return [];
       }
     },
-    targetReached, discoveryStopReason,
+    targetReached, discoveryStopReason, markPlatformDiscoveryDone,
     discoveryShouldStop: (platform: Platform) => discoveryStopReason(platform) !== null,
     backpressure,
     async drain() {

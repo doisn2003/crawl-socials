@@ -173,7 +173,7 @@ export async function runQueryCollectors(input: CollectorInput, collect: (input:
         } else {
           if (errCode === 'RESOURCE_MEMORY_WAIT') barrier ??= 'RESOURCE_MEMORY_WAIT';
           task.reason = stopReason() ?? errCode;
-          task.state = ['USER_STOP', 'RUN_DEADLINE', 'INTENT_TARGET_REACHED', 'RAW_BUDGET_REACHED', 'RESOURCE_MEMORY_WAIT'].includes(task.reason) ? 'STOPPED' : 'FAILED';
+          task.state = ['USER_STOP', 'RUN_DEADLINE', 'INTENT_TARGET_REACHED', 'RAW_BUDGET_REACHED', 'RAW_PLATFORM_SOFT_CAP_REACHED', 'RESOURCE_MEMORY_WAIT'].includes(task.reason) ? 'STOPPED' : 'FAILED';
         }
       }
       finally {

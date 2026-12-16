@@ -145,3 +145,80 @@ test('status reports NORMAL instead of SERIAL_MEMORY while parallel windows fill
   assert.equal(windows.status().admission, 'NORMAL');
   leases.forEach(l => l.release());
 });
+
+test('3+ profiles queued sequentially receive strict starvation-free round-robin fairness in SERIAL_MEMORY', async () => {
+  const windows = createWindowScheduler({
+    staggerMs: 0,
+    sample: () => ({ freeBytes: 1532497920, totalBytes: 12674457600, cpuBusy: 0.1 }),
+  });
+  const admitted: { owner: string; seq: number }[] = [];
+  const counts = new Map<string, number>();
+  // Replicate exact real-world queueing order: 30 FB-DoKien, 30 Threads, 30 FB-SamNgocDoi.
+  const jobs: Promise<void>[] = [];
+  for (const [owner, platform] of [
+    ['fb-dokien', 'facebook'],
+    ['threads-1', 'threads'],
+    ['fb-samngocdoi', 'facebook'],
+  ] as const) {
+    for (let q = 0; q < 30; q++) {
+      jobs.push((async () => {
+        const lease = await windows.acquire(platform, false, () => false, owner);
+        admitted.push({ owner, seq: q });
+        counts.set(owner, (counts.get(owner) ?? 0) + 1);
+        await sleep(0);
+        lease.release();
+      })());
+    }
+  }
+  await Promise.all(jobs);
+  assert.equal(admitted.length, 90);
+  // Check fairness at every checkpoint (after 15, 30, 60, 90 admissions): max - min <= 1.
+  for (const checkpoint of [15, 30, 60, 90]) {
+    const sliceCounts = new Map<string, number>();
+    for (const item of admitted.slice(0, checkpoint)) {
+      sliceCounts.set(item.owner, (sliceCounts.get(item.owner) ?? 0) + 1);
+    }
+    const vals = ['fb-dokien', 'threads-1', 'fb-samngocdoi'].map(o => sliceCounts.get(o) ?? 0);
+    assert.ok(Math.max(...vals) - Math.min(...vals) <= 1,
+      `starvation detected at checkpoint ${checkpoint}: ${JSON.stringify(vals)}`);
+  }
+  // Verify FIFO query order is preserved within each owner.
+  for (const owner of ['fb-dokien', 'threads-1', 'fb-samngocdoi']) {
+    const ownerSeqs = admitted.filter(a => a.owner === owner).map(a => a.seq);
+    assert.deepEqual(ownerSeqs, Array.from({ length: 30 }, (_, i) => i));
+  }
+  assert.equal(windows.status().active, 0);
+});
+
+test('parallel NORMAL mode balances active windows across 3+ profiles and keeps search ahead of background comments', async () => {
+  const windows = createWindowScheduler({
+    staggerMs: 0,
+    sample: () => ({ freeBytes: 8e9, totalBytes: 16e9, cpuBusy: 0.75 }),
+  });
+  // Saturate AUTO limit (2 active windows) so all subsequent acquires queue up together.
+  const hold1 = await windows.acquire('facebook', false, () => false, 'fb-1');
+  const hold2 = await windows.acquire('threads', false, () => false, 'th-1');
+  const order: string[] = [];
+  const bg = windows.acquire('facebook', false, () => false, 'fb-1', true).then(l => { order.push('bg-comment'); return l; });
+  // Queue 3 searches across 3 different owners (including never-served fb-2 and th-2).
+  const s1 = windows.acquire('facebook', false, () => false, 'fb-1').then(l => { order.push('fb-1'); return l; });
+  const s2 = windows.acquire('facebook', false, () => false, 'fb-2').then(l => { order.push('fb-2'); return l; });
+  const s3 = windows.acquire('threads', false, () => false, 'th-2').then(l => { order.push('th-2'); return l; });
+  // Release slots one by one so admission order is strictly deterministic.
+  hold1.release();
+  await sleep(5);
+  hold2.release();
+  const [l2, l3] = await Promise.all([s2, s3]);
+  l2.release();
+  await sleep(5);
+  const l1 = await s1;
+  l1.release();
+  l3.release();
+  const lbg = await bg;
+  lbg.release();
+  // Never-served owners (fb-2, th-2) are admitted before re-serving fb-1, and background comment runs last.
+  assert.equal(order[order.length - 1], 'bg-comment');
+  assert.ok(order.indexOf('fb-2') < order.indexOf('fb-1'));
+  assert.ok(order.indexOf('th-2') < order.indexOf('fb-1'));
+  assert.equal(windows.status().active, 0);
+});
