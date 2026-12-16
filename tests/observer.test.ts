@@ -84,6 +84,26 @@ test('request admission pause drains admitted bodies without waiting for or capt
   const resumed = await event(handle, e => e.kind === 'BODY');
   assert.equal(resumed.kind === 'BODY' && Buffer.from(resumed.body).toString(), 'next capture');
 }));
+test('ignoreRequest drops background subscription requests both after and before requestWillBeSent without blocking drain', () => setup(async ({ target, handle }) => {
+  await event(handle, e => e.kind === 'STATE');
+  // 1) Pre-ignored before requestWillBeSent arrives (sync postData path).
+  assert.equal(handle.ignoreRequest!('bg-sub-early'), true);
+  request(target, 'bg-sub-early', 'POST');
+  // 2) Ignored after requestWillBeSent already registered in pending (async getRequestPostData path).
+  request(target, 'bg-sub-late', 'POST');
+  request(target, 'search-req', 'POST');
+  assert.equal(handle.snapshot().pendingRequests, 2);
+  assert.equal(handle.ignoreRequest!('bg-sub-late'), true);
+  assert.equal(handle.snapshot().pendingRequests, 1);
+  assert.equal(handle.snapshot().filtered.OPERATION_FILTERED, 2);
+  // Only the Search request finishes; pendingRequests reaches 0 immediately with zero body reads on ignored subscriptions.
+  const commandsBefore = target.commands.length;
+  response(target, 'search-req', { body: 'search-payload', base64Encoded: false });
+  const captured = await event(handle, e => e.kind === 'BODY');
+  assert.equal(captured.kind === 'BODY' && Buffer.from(captured.body).toString(), 'search-payload');
+  assert.equal(handle.snapshot().pendingRequests, 0);
+  assert.equal(target.commands.length - commandsBefore, 1);
+}, { requestTimeoutMs: 5000 }));
 test('detach/close clean listeners, cancel pending records, and cannot deliver late body data', async () => {
   for (const close of ['externalDetach', 'destroy'] as const) await setup(async ({ target, handle }) => {
     await event(handle, e => e.kind === 'STATE');

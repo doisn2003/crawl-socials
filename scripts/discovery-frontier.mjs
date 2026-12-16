@@ -53,7 +53,7 @@ const reasons = new Set([null, 'PAGE_BUDGET_REACHED', 'NATIVE_END_OBSERVED', 'NO
 const integer = (value, maximum) => Number.isSafeInteger(value) && value >= 0 && value <= maximum;
 
 export function createDiscoveryFrontier({ platform, runId, jobs, pageBudget, checkpoint, checkpointExisted = false, maxReplayPages = MAX_DISCOVERY_REPLAY_PAGES }) {
-  if (!['facebook', 'threads'].includes(platform) || typeof runId !== 'string' || !runId || !Array.isArray(jobs) || !jobs.length || jobs.length > 480
+  if (!['facebook', 'threads'].includes(platform) || typeof runId !== 'string' || !runId || !Array.isArray(jobs) || !jobs.length || jobs.length > 2000
       || !integer(pageBudget, 200) || !integer(maxReplayPages, 2000) || maxReplayPages < 1 || !checkpoint || typeof checkpoint !== 'object') throw Error('DISCOVERY_FRONTIER_INVALID');
   const definitions = jobs.map((job, index) => {
     if (!job || typeof job.query !== 'string' || !job.query.trim() || job.query.length > 200

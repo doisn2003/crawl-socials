@@ -35,6 +35,7 @@ import { createCoverageExpansion, initialDiscoveryQueries, type CoverageExpansio
 import { recoverPostAssessmentJobs } from './post-assessment-recovery.js';
 import { opportunityCounts } from '../infrastructure/storage/conversation-assessment.js';
 import { compareLeadRanks, rankDecisionAttributes, validateLeadRankingPreferences, type LeadRankingPreferences } from '../domain/lead-ranking.js';
+import { createLocalPrefilter, emptyLocalPrefilterStats, validateLocalPrefilterConfig, type LocalPrefilterStats } from '../domain/local-prefilter.js';
 
 export interface ConversationCollectInput {
   window: WebContents; platform: Platform; root: { id: string; url: string }; runId: string;
@@ -160,6 +161,16 @@ export async function createOpportunityPipeline(input: OpportunityPipelineInput)
       leadRankingPreferences = validateLeadRankingPreferences(rest);
     } catch { leadRankingPreferences = null; }
   }
+  const localPrefilterFile = join(directory, 'local-prefilter.json');
+  let localPrefilter = createLocalPrefilter(null);
+  if (existsSync(localPrefilterFile)) {
+    try {
+      const raw = JSON.parse(readFileSync(localPrefilterFile, 'utf8')) as Record<string, unknown>;
+      const { schemaVersion: _sv, ...rest } = raw;
+      localPrefilter = createLocalPrefilter(validateLocalPrefilterConfig(rest));
+    } catch { localPrefilter = createLocalPrefilter(null); }
+  }
+  const localPrefilterStats: LocalPrefilterStats = emptyLocalPrefilterStats();
   const storagePolicy = pinStoragePolicy({ directory, campaignSha256: contentHash(baselineCampaign), existingRun: campaignExisted,
     ...(input.storageLimits ? { limits: input.storageLimits } : {}) });
   if (!campaignExisted) atomicJson(campaignFile, baselineCampaign);
@@ -518,9 +529,22 @@ export async function createOpportunityPipeline(input: OpportunityPipelineInput)
       priority: 30, max_attempts: 2 });
   }
   async function ingestRows(platform: Platform, rows: Row[], provenance: Row) {
+    let acceptedAny = false;
     for (const row of rows) {
       const id = nullableText(row.post_id), isReply = row.entity_type === 'COMMENT' || row.is_reply === true;
       if (!commentsEnabled && isReply) continue;
+      const postText = typeof row.text === 'string' ? row.text : '';
+      if (!isReply && localPrefilter.active) {
+        const verdict = localPrefilter.evaluate(platform, postText);
+        if (!verdict.keep) {
+          localPrefilterStats.droppedTotal++;
+          localPrefilterStats.droppedByPlatform[platform]++;
+          const key = verdict.matchedTerm ? `${verdict.reason}:${verdict.matchedTerm}` : verdict.reason;
+          localPrefilterStats.byReason[key] = (localPrefilterStats.byReason[key] ?? 0) + 1;
+          continue;
+        }
+      }
+      acceptedAny = true;
       const rootId = isReply ? nullableText(row.root_post_id) : id;
       const observedAt = nullableText(row.collected_at) ?? nullableText(provenance.observed_at) ?? new Date().toISOString();
       const existing = rootId ? await store.snapshot(platform, rootId) : null;
@@ -529,7 +553,7 @@ export async function createOpportunityPipeline(input: OpportunityPipelineInput)
       const source = ['PROFILE', 'GROUP', 'PAGE'].includes(String(row.source_type)) ? row.source_type as SourceKind : 'UNKNOWN';
       const url = nullableText(row.observed_post_url) ?? nullableText(row.post_url);
       const observation: ConversationObservation = { platform, entity_type: !rootId ? 'CANDIDATE' : isReply ? 'COMMENT' : 'POST',
-        entity_id: id, root_post_id: rootId, parent_id: nullableText(row.parent_id), text: typeof row.text === 'string' ? row.text : '',
+        entity_id: id, root_post_id: rootId, parent_id: nullableText(row.parent_id), text: postText,
         observed_at: observedAt, ...(row.published_at !== undefined ? { published_at: nullableText(row.published_at) } : {}), ...(url ? { permalink: url } : {}),
         ...(nullableText(row.author_name) ?? nullableText(row.author_username) ? { author: { name: nullableText(row.author_name) ?? nullableText(row.author_username) } } : {}),
         ...(source !== 'UNKNOWN' || row.source_name !== undefined || row.source_url !== undefined ? { source: { kind: source,
@@ -549,7 +573,7 @@ export async function createOpportunityPipeline(input: OpportunityPipelineInput)
           priority: !observation.text.trim() ? 80 : advertised === null ? 5 : 20, max_attempts: 2 });
       }
     }
-    schedule(); await publish();
+    if (acceptedAny) { schedule(); await publish(); }
   }
   async function enrich(platform: Platform, window: WebContents, externalStop: () => boolean, limit = 3, types: ConversationJobType[] = ['ENRICH_CONVERSATION', 'ROOT_RESOLVE', 'REVISIT'], preferredQuery?: string) {
     if (retained || stopped || closed || storageStopReason || !commentsEnabled || enrichmentBlocked.has(platform)) return;
@@ -863,7 +887,8 @@ export async function createOpportunityPipeline(input: OpportunityPipelineInput)
       const resolutionJobs = await store.jobs(undefined, undefined, ['ROOT_RESOLVE']);
       return { campaign, evaluation: activeEvaluation ? { source_context: activeEvaluation.manifest.source_context,
         context, recipe_sha256: activeEvaluation.manifest.recipe_sha256, policy: 'PRIMARY_PLUS_FOCUSED_VERIFIER' } : null,
-        ranking: structuredClone(rankingPin), ...(leadRankingPreferences ? { lead_ranking_preferences: structuredClone(leadRankingPreferences) } : {}), runtime_limits: runtimeLimits, storage: { policy: structuredClone(storagePolicy), usage: storageUsage ? { ...storageUsage } : null, stop_reason: storageStopReason },
+        ranking: structuredClone(rankingPin), ...(leadRankingPreferences ? { lead_ranking_preferences: structuredClone(leadRankingPreferences) } : {}),
+        ...(localPrefilter.active ? { local_prefilter_stats: structuredClone(localPrefilterStats) } : {}), runtime_limits: runtimeLimits, storage: { policy: structuredClone(storagePolicy), usage: storageUsage ? { ...storageUsage } : null, stop_reason: storageStopReason },
         root_resolution: { attempt_limit: 50, attempts: resolutionJobs.reduce((sum, job) => sum + job.attempts, 0),
         jobs: resolutionJobs.length, succeeded_jobs: resolutionJobs.filter(job => job.state === 'SUCCEEDED').length,
         remaining_jobs: resolutionJobs.filter(job => ['PENDING', 'RETRY', 'PAUSED', 'RUNNING'].includes(job.state)).length },

@@ -35,6 +35,8 @@ export interface ResponseObserver {
   /** Freeze admission of new requests while already admitted responses finish. Does not discard buffered bodies. */
   pauseRequests?(): void;
   resumeRequests?(): void;
+  /** Drop a non-relevant request (e.g., background GraphQL subscription) so it never blocks drain or body reads. */
+  ignoreRequest?(requestId: string): boolean;
   suspend(): void;
   resume(): Promise<void>;
   stop(): void;

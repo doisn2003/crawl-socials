@@ -46,6 +46,7 @@ export function createResponseObserverManager(input: {
     private ownedDebugger = false;
     private acceptingRequests = true;
     private pending = new Map<string, Pending>();
+    private ignoredIds = new Set<string>();
     private queue: ObserverEvent[] = [];
     private buffered = 0;
     private reads = 0;
@@ -82,7 +83,7 @@ export function createResponseObserverManager(input: {
       this.generation++;
       for (const record of this.pending.values()) { clearTimeout(record.timer); record.cancel?.(); }
       this.count(this.dropped, reason, this.pending.size + this.queue.filter(event => event.kind === 'BODY').length);
-      this.pending.clear(); this.queue = []; this.buffered = 0;
+      this.pending.clear(); this.ignoredIds.clear(); this.queue = []; this.buffered = 0;
     }
     private cleanup() {
       for (const remove of this.unbind.splice(0)) { try { remove(); } catch { /* Continue cleanup of remaining owned listeners. */ } }
@@ -180,6 +181,7 @@ export function createResponseObserverManager(input: {
       let record = this.pending.get(id);
       if (method === 'Network.requestWillBeSent') {
         if (!this.acceptingRequests) { this.count(this.filtered, 'ADMISSION_PAUSED'); return; }
+        if (this.ignoredIds.delete(id)) { this.count(this.filtered, 'OPERATION_FILTERED'); return; }
         if (record) { this.forget(record); record.cancel?.(); this.count(this.dropped, 'REQUEST_REPLACED'); }
         const request = object(params.request);
         if (params.redirectResponse || (request.method !== 'GET' && request.method !== 'POST') ||
@@ -259,6 +261,22 @@ export function createResponseObserverManager(input: {
     }
     pauseRequests() { this.acceptingRequests = false; }
     resumeRequests() { this.acceptingRequests = true; }
+    ignoreRequest(requestId: string): boolean {
+      if (typeof requestId !== 'string' || !requestId || requestId.length > 256) return false;
+      const record = this.pending.get(requestId);
+      if (record) {
+        if (record.reading) return false;
+        this.forget(record);
+        this.count(this.filtered, 'OPERATION_FILTERED');
+        return true;
+      }
+      if (this.state === 'ATTACHED') {
+        this.ignoredIds.add(requestId);
+        while (this.ignoredIds.size > 500) this.ignoredIds.delete(this.ignoredIds.values().next().value!);
+        return true;
+      }
+      return false;
+    }
     suspend() {
       if (this.state === 'STOPPED' || this.state === 'SUSPENDED') return;
       this.state = 'SUSPENDED'; this.invalidate('SUSPENDED'); this.cleanup();
