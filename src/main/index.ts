@@ -242,7 +242,7 @@ async function bootstrap() {
     current.webRequest.onBeforeRequest((details, callback) => callback({ cancel: !['file:', 'about:', 'data:'].includes(new URL(details.url).protocol) }));
   }
   const uiFile = fileURLToPath(new URL('../renderer/index.html', import.meta.url)), uiUrl = pathToFileURL(uiFile).href;
-  window = new BrowserWindow({ title: qa ? 'FindLink Starter — Bản thử' : managed ? 'FindLink Starter' : 'FindLink', width: 1240, height: 940, minWidth: 780, minHeight: 650,
+  window = new BrowserWindow({ title: qa ? 'FindLink — Bản thử' : 'FindLink', width: 1240, height: 940, minWidth: 780, minHeight: 650,
     icon: fileURLToPath(new URL('../renderer/findlink-mark.png', import.meta.url)),
     show: false, backgroundColor: '#ffffff', autoHideMenuBar: true,
     webPreferences: { preload: fileURLToPath(new URL('../preload/index.cjs', import.meta.url)), session: uiSession,

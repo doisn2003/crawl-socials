@@ -27,7 +27,7 @@ export function bindManagedStarter(api: ManagedApi | undefined, changed: () => v
     const trial = el<HTMLButtonElement>('managed-trial'), purchase = el<HTMLButtonElement>('managed-order');
     const unavailable = status?.state === 'UNAVAILABLE';
     const guest = status?.state === 'GUEST';
-    el('brand-product').textContent = preview ? 'FindLink Starter — Bản thử' : 'FindLink Starter';
+    el('brand-product').textContent = preview ? 'FindLink — Bản thử' : 'FindLink';
     el('managed-plan').textContent = status?.state === 'TRIAL' ? (status.reason ? 'Dùng thử đã dừng' : 'Đang dùng thử')
       : status?.state === 'STARTER' ? (status.planLabel || 'Gói Starter') : guest ? 'Chưa đăng nhập'
       : unavailable ? 'Dịch vụ chưa kết nối' : status ? 'Chưa có gói đang hoạt động' : 'Đang kiểm tra quyền sử dụng…';

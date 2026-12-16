@@ -57,7 +57,7 @@ execFileSync(node, [npmCli, 'run', 'build'], { cwd: root, stdio: 'inherit', wind
 writeFileSync(join(root,'dist','managed-release.json'), JSON.stringify(manifest) + '\n');
 const base = JSON.parse(readFileSync(join(root,'package.json'),'utf8')).build;
 const output = qa ? 'release/starter-qa' : signed ? 'release/starter' : 'release/starter-unsigned';
-const artifactName = (qa ? 'FindLink-Starter-QA-' : 'FindLink-Starter-') + '${version}-Setup.${ext}';
+const artifactName = (qa ? 'FindLink-Starter-QA-' : unsigned ? 'FindLink-' : 'FindLink-Starter-') + '${version}-Setup.${ext}';
 const config = {
   ...base, extraMetadata: { version, findlinkManaged: true }, directories: { output },
   ...(qa ? { appId: 'io.csd.desktop.starter.qa', productName: 'FindLink Starter QA' } : {}),
