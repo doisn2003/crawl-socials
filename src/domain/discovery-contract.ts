@@ -98,9 +98,10 @@ export function discoveryWaves(queries: Omit<DiscoveryQuery, 'wave' | 'query_id'
 }
 
 export function validateDiscoveryPlan(plan: DiscoveryPlan): void {
-  if (!plan || plan.version !== DISCOVERY_VERSION || plan.evidence_scope !== 'POST_ONLY' || plan.max_queries !== MAX_DISCOVERY_QUERIES
+  if (!plan || plan.version !== DISCOVERY_VERSION || plan.evidence_scope !== 'POST_ONLY'
+    || !Number.isInteger(plan.max_queries) || plan.max_queries < 1 || plan.max_queries > MAX_DISCOVERY_QUERIES
     || plan.initial_wave !== 0 || !Array.isArray(plan.facets) || !plan.facets.length || plan.facets.length > 96
-    || !Array.isArray(plan.queries) || !plan.queries.length || plan.queries.length > MAX_DISCOVERY_QUERIES) throw Error('DISCOVERY_PLAN_INVALID');
+    || !Array.isArray(plan.queries) || !plan.queries.length || plan.queries.length > plan.max_queries) throw Error('DISCOVERY_PLAN_INVALID');
   const facetIds = new Set(plan.facets.map(f => f.id)), queryIds = new Set<string>(), texts = new Set<string>();
   if (facetIds.size !== plan.facets.length || !Array.isArray(plan.coverage) || plan.coverage.length !== plan.facets.length
     || new Set(plan.coverage.map(c => c.facet_id)).size !== facetIds.size || plan.coverage.some(c => !facetIds.has(c.facet_id))) throw Error('DISCOVERY_COVERAGE_INVALID');

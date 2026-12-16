@@ -86,7 +86,7 @@
         </svg></span>
       <div class="toast-body">
         <strong class="toast-title">Mất kết nối ứng dụng</strong>
-        <span class="toast-message">Không kết nối được với ứng dụng. <button id="reload-state" type="button"
+        <span class="toast-message"><span id="connection-error-text">Không kết nối được với ứng dụng.</span> <button id="reload-state" type="button"
             class="text-button toast-inline-action">Kết nối lại</button></span>
       </div>
       <button type="button" class="toast-close" data-dismiss-toast="connection-error" aria-label="Đóng thông báo"
@@ -441,7 +441,7 @@
           <div class="field keyword-field input-card input-card-rose">
             <label for="keywords"><span>🔑 Từ khóa tìm kiếm</span> <span id="keyword-count"
                 class="field-meta badge-rose"></span></label>
-            <textarea id="keywords" rows="4" maxlength="20100" placeholder="Nhập từ khóa — mỗi dòng một từ khóa"
+            <textarea id="keywords" rows="4" maxlength="200000" placeholder="Nhập từ khóa — mỗi dòng một từ khóa"
               spellcheck="false" disabled aria-describedby="keyword-help config-error"></textarea>
             <p id="keyword-help" class="helper">Mỗi dòng một từ khóa · Tự lưu khi rời ô nhập</p>
             <div hidden><label for="off-saved-queries">Dùng từ khóa đã lưu — không gọi AI</label>
@@ -536,6 +536,26 @@
         <p class="session-note"><span class="status-dot"></span>FindLink luôn giữ phiên đăng nhập.</p>
       </section>
 
+      <dialog id="external-plan-dialog" class="project-dialog" aria-labelledby="external-plan-title">
+        <form id="external-plan-form">
+          <h2 id="external-plan-title">Dán kế hoạch từ AI Desktop</h2>
+          <p class="helper">Dán khối JSON từ ChatGPT / Claude / Antigravity hoặc danh sách từ khóa (mỗi dòng một từ khóa). App giữ nguyên cấu hình thời gian, số bài và mức lọc bạn đang chọn.</p>
+          <div class="external-plan-toolbar">
+            <button id="external-plan-paste" class="secondary-button" type="button">Đọc từ Clipboard</button>
+            <span id="external-plan-summary" class="helper" role="status" aria-live="polite"></span>
+          </div>
+          <label for="external-plan-input">Nội dung kế hoạch / từ khóa</label>
+          <textarea id="external-plan-input" rows="8" maxlength="250000" spellcheck="false"
+            placeholder="Dán JSON kế hoạch từ /findlink hoặc danh sách từ khóa mỗi dòng một từ khóa..."></textarea>
+          <p id="external-plan-error" class="project-form-error" role="alert" hidden></p>
+          <div class="project-dialog-actions">
+            <button id="external-plan-cancel" class="text-button" type="button">Hủy</button>
+            <button id="external-plan-load" class="secondary-button" type="button">Chỉ nạp kế hoạch</button>
+            <button id="external-plan-run" class="primary-button" type="submit">Nạp &amp; Bắt đầu thu thập</button>
+          </div>
+        </form>
+      </dialog>
+
       <!-- KHỐI 03: KẾT QUẢ CỦA BẠN -->
       <section class="panel run-panel" aria-labelledby="run-heading">
         <div class="section-heading">
@@ -555,6 +575,7 @@
             <p id="run-time" class="helper"></p>
           </div>
           <div class="run-actions">
+            <button id="external-plan-open" class="secondary-button" type="button" disabled>Dán kế hoạch AI &amp; Chạy</button>
             <button id="resume" class="secondary-button" hidden disabled>Tiếp tục lượt này</button>
             <button id="stop" class="stop-button" hidden disabled><span class="stop-square"
                 aria-hidden="true"></span>Dừng thu thập</button>

@@ -7,7 +7,7 @@ import { createCoverageExpansion, initialDiscoveryQueries, readCoverageDiagnosti
 import { BREADTH_BUCKETS, coverageWaveRequest, parseCoverageWave, portfolioDiagnostics } from '../src/application/coverage-portfolio.js';
 import { literalCampaign } from '../src/application/compile-campaign.js';
 import { contentHash } from '../src/domain/conversation.js';
-import { discoveryPortfolioBudget, originalRequestFacets } from '../src/domain/discovery-contract.js';
+import { discoveryPortfolioBudget, MAX_DISCOVERY_QUERIES, originalRequestFacets, validateDiscoveryPlan } from '../src/domain/discovery-contract.js';
 import { modelRequest } from '../src/domain/opportunity-keywords.mjs';
 import { geminiWireSchema } from '../src/infrastructure/llm/gemini-gateway.js';
 import type { CampaignPlan } from '../src/domain/campaign-plan.js';
@@ -176,4 +176,14 @@ test('planner effort follows target while literal coverage omits operator instru
   const effort = modelRequest('B', input, {}).input.SEARCH_EFFORT as ReturnType<typeof discoveryPortfolioBudget>;
   assert.equal(effort.accepted_target, 5000); assert.equal(effort.preferred_queries, 192);
   assert.equal(discoveryPortfolioBudget(1000).preferred_queries, 96); assert.equal(BREADTH_BUCKETS.length, 8);
+});
+
+test('validateDiscoveryPlan accepts historical lower max_queries caps and rejects invalid bounds', () => {
+  const plan = fixture().discovery_plan!;
+  assert.doesNotThrow(() => validateDiscoveryPlan({ ...plan, max_queries: 240 }));
+  assert.doesNotThrow(() => validateDiscoveryPlan({ ...plan, max_queries: MAX_DISCOVERY_QUERIES }));
+  assert.throws(() => validateDiscoveryPlan({ ...plan, max_queries: 0 }), /DISCOVERY_PLAN_INVALID/);
+  assert.throws(() => validateDiscoveryPlan({ ...plan, max_queries: MAX_DISCOVERY_QUERIES + 1 }), /DISCOVERY_PLAN_INVALID/);
+  assert.throws(() => validateDiscoveryPlan({ ...plan, max_queries: plan.queries.length - 1 }), /DISCOVERY_PLAN_INVALID/);
+  assert.throws(() => validateDiscoveryPlan({ ...plan, max_queries: 240.5 }), /DISCOVERY_PLAN_INVALID/);
 });

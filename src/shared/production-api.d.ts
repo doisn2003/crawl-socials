@@ -34,6 +34,10 @@ export interface OpportunityPreview {
   text: string; link: string; reason: string; evidence: string[]; observedAt: string; coverage: string;
   reasonCode?: string;
   opportunityTypes?: string[]; publishedAt?: string | null;
+  leadTier?: import('./lead-ranking.js').LeadTier;
+  leadTierLabel?: string;
+  leadScore?: number;
+  topicRelation?: string;
   conditions?: { label: string; status: 'PASS' | 'FAIL' | 'UNKNOWN'; evidence: string[] }[];
 }
 export interface OpportunityProgress {
@@ -87,6 +91,10 @@ export interface ProductionState {
   campaignPresets?: CampaignPresetView[];
 }
 export interface GeminiKeyStatus { source: 'SAVED' | 'ENVIRONMENT' | 'NONE'; readError: boolean; }
+export interface UiDraftSnapshot {
+  config: UserConfig;
+  selectedProfiles: { platform: Platform; profileId: string }[];
+}
 export interface ProductionApi {
   projects: import('./projects.js').ProjectsApi;
   geminiKey: { status(): Promise<GeminiKeyStatus>; save(input: { key: string }): Promise<GeminiKeyStatus>; remove(): Promise<GeminiKeyStatus>; };
@@ -99,6 +107,8 @@ export interface ProductionApi {
   updateCampaign(input: UpdateCampaignDraftRequest): Promise<ProductionState>;
   saveCampaignPreset(input: SaveCampaignPresetRequest): Promise<ProductionState>;
   applyCampaignPreset(input: ApplyCampaignPresetRequest): Promise<ProductionState>;
+  importExternalPlan(input: import('./campaign-drafts.js').ExternalPlanInput): Promise<ProductionState>;
+  syncUiDraft(input: UiDraftSnapshot): Promise<void>;
   listRetainedSources(): Promise<RetainedSourceCatalog>;
   chooseRetainedSourceRoot(): Promise<RetainedSourceCatalog | null>;
   startRetained(input: { sourceRunId: string; sourceRootId?: string; draft: CampaignDraftReference }): Promise<ProductionState>;

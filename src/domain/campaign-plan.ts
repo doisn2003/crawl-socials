@@ -1,4 +1,5 @@
 import { contentHash } from './conversation.js';
+import { MAX_SEARCH_QUERIES } from '../shared/collection-limits.js';
 import type { SocialPlatform, SourceKind } from './conversation.js';
 import { OPPORTUNITY_PLANNER_POLICY, validateDiscoveryPlan, originalRequestFacets } from './discovery-contract.js';
 export { OPPORTUNITY_PLANNER_POLICY } from './discovery-contract.js';
@@ -106,7 +107,7 @@ export function validateCampaignPlan(plan: CampaignPlan): void {
     || !Number.isFinite(plan.budget.model_usd) || (plan.filter_mode === 'OFF' ? plan.budget.model_usd !== 0 : plan.budget.model_usd <= 0)
     || !Number.isFinite(plan.budget.max_run_minutes) || plan.budget.max_run_minutes <= 0) throw Error('CAMPAIGN_BUDGET_INVALID');
   if (plan.max_age_days !== null && (!Number.isFinite(plan.max_age_days) || plan.max_age_days <= 0)) throw Error('CAMPAIGN_AGE_INVALID');
-  if (!plan.queries.length || plan.queries.length > 240) throw Error('CAMPAIGN_QUERIES_INVALID');
+  if (!plan.queries.length || plan.queries.length > MAX_SEARCH_QUERIES) throw Error('CAMPAIGN_QUERIES_INVALID');
   for (const query of plan.queries) {
     if (!query.text.trim() || query.text.length > 200 || !['REQUEST', 'EXPERIENCE', 'COMPARISON', 'PROBLEM', 'USE_CASE', 'BROAD'].includes(query.family)
       || !query.platforms.length || query.platforms.some(p => p !== 'facebook' && p !== 'threads')) throw Error('CAMPAIGN_QUERY_INVALID');

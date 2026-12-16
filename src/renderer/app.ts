@@ -1,4 +1,5 @@
 import type { OpportunityPreview, Platform, PlatformRun, ProductionApi, ProductionState, RunState, UserConfig } from '../shared/production-api.js';
+import type { ExternalPlanInput } from '../shared/campaign-drafts.js';
 import { bindLivePostList } from './live-post-list.js';
 import { allocatePlatformTargets } from '../shared/platform-targets.js';
 import { createCampaignPlanner } from './campaign-planner.js';
@@ -169,13 +170,12 @@ function readConfig(): UserConfig {
 function validateConfig(value: UserConfig): string {
   if (value.spendLimits && ![value.spendLimits.totalUsd, value.spendLimits.dailyUsd].every(limit => Number.isFinite(limit) && limit >= 0 && limit <= 10000))
     return 'Nhập trần chi tiêu AI cộng dồn và mỗi ngày từ 0 đến 10.000 USD trong Cấu hình nâng cao.';
-  if (value.keywords.length > MAX_SEARCH_QUERIES) return 'Tối đa 240 từ khóa cho mỗi lượt thu thập.';
+  if (value.keywords.length > MAX_SEARCH_QUERIES) return `Tối đa ${number(MAX_SEARCH_QUERIES)} từ khóa cho mỗi lượt thu thập.`;
   if (value.keywords.some(word => word.length > 200)) return 'Mỗi từ khóa cần có tối đa 200 ký tự.';
   if (!Number.isSafeInteger(value.minimumPosts) || value.minimumPosts < 1 || value.minimumPosts > MAX_RESULT_TARGET)
     return 'Mục tiêu phải là số nguyên từ 1 đến 5.000 bài cho mỗi mạng.';
   if (value.opportunity) {
     const o = value.opportunity;
-    if (o.enabled && o.filterMode !== 'OFF' && !o.prompt.trim()) return 'Hãy mô tả cuộc thảo luận bạn muốn tìm.';
     if (!Number.isSafeInteger(o.totalTarget) || o.totalTarget < 1 || o.totalTarget > MAX_RESULT_TARGET) return 'Số bài muốn nhận phải từ 1 đến 5.000.';
     if (!Number.isSafeInteger(o.rawCap) || o.rawCap < o.totalTarget || o.rawCap > MAX_RAW_POSTS) return 'Số bài tìm tối đa cần ít nhất bằng số bài muốn nhận và không quá 50.000.';
     if (!Number.isFinite(o.budgetUsd) || (o.filterMode === 'OFF' ? o.budgetUsd !== 0 : o.budgetUsd <= 0) || o.budgetUsd > 30) return 'Ngân sách AI cần lớn hơn 0 và không quá 30 USD.';
@@ -226,6 +226,8 @@ function friendlyError(error: unknown, fallback: string): string {
     return 'Không thể lưu hoặc khôi phục phiên tài khoản. Hãy đóng phiên rồi mở lại ứng dụng.';
   if (/RUN_ACTIVE|RUN_IN_PROGRESS|COLLECTOR_BUSY|COLLECTION_BUSY/.test(text))
     return 'Một lượt thu thập đang chạy. Hãy dừng lượt hiện tại trước.';
+  if (/START_INPUT_REQUIRED|CAMPAIGN_PROMPT_INVALID/.test(text))
+    return 'Hãy nhập mô tả nhu cầu (hoặc gửi kế hoạch từ /findlink) và chọn ít nhất một tài khoản đã đăng nhập.';
   if (/CONFIG_INVALID|INVALID_CONFIG|SETTINGS_INVALID/.test(text))
     return 'Cấu hình chưa hợp lệ. Kiểm tra từ khóa và mục tiêu tối thiểu.';
   if (/NO_RESULTS|RESULTS_UNAVAILABLE/.test(text))
@@ -323,6 +325,8 @@ function updateControls() {
   element<HTMLButtonElement>('export-xlsx').disabled = !connected || exportBlocked || commandPending || exportPending || !hasResults;
   element<HTMLSelectElement>('export-scope').disabled = !connected || exportBlocked || commandPending || exportPending || !hasResults;
   element<HTMLButtonElement>('open-output').disabled = !connected || !state?.run?.outputDirectory;
+  const externalPlanOpen = document.getElementById('external-plan-open') as HTMLButtonElement | null;
+  if (externalPlanOpen) externalPlanOpen.disabled = !connected || running || commandPending || loginPending.size > 0 || !!state?.campaignDraftPreparing;
   if (!running && !state?.run && config.opportunity?.enabled) setText('start-help', 'Mục tiêu ' + number(config.opportunity.totalTarget) + ' bài tổng cộng từ các nguồn đã chọn; không chia tỷ lệ mạng.');
   else if (!running && !state?.run) setText('start-help', !config.keywords.length
     ? 'Thêm từ khóa và chọn ít nhất một nguồn đã đăng nhập.'
@@ -386,6 +390,7 @@ function renderAccounts() {
             if (!accounts.some(a => selectedProfileIds.has(a.id))) selectedSources.delete(platform);
           }
           updateControls();
+          scheduleUiDraftSync();
         });
 
         const openBtn = document.createElement('button');
@@ -493,6 +498,7 @@ const reasonLabels: Record<string, string> = {
   RAW_BUDGET_REACHED: 'Đã tìm đủ số bài tối đa bạn đặt.',
   STORAGE_RUN_BYTES_REACHED: 'Đã chạm giới hạn dung lượng của lượt thu. Dữ liệu đã lưu được giữ lại.',
   STORAGE_DISK_RESERVE_REACHED: 'Ổ đĩa không còn đủ dung lượng dự phòng. Giải phóng dung lượng rồi chọn Tiếp tục.',
+  RESOURCE_YIELD: 'Tạm nhường cửa sổ để ổn định RAM/CPU. Các bài đã thu được giữ nguyên; bạn có thể bấm Tiếp tục.',
   STORAGE_BACKLOG_BYTES_REACHED: 'Đang chờ bộ lọc xử lý dữ liệu đã lưu trước khi thu thêm.',
   STORAGE_MEASUREMENT_FAILED: 'Chưa kiểm tra được dung lượng lưu trữ. Kiểm tra thư mục dữ liệu và ổ đĩa trước khi tiếp tục.',
   STORAGE_SCAN_UNSTABLE: 'Thư mục dữ liệu đang thay đổi liên tục nên chưa đo được dung lượng. Lượt thu đã dừng, dữ liệu đã lưu được giữ lại.',
@@ -686,6 +692,13 @@ function createOpportunityCard(result: OpportunityPreview) {
   const card = document.createElement('article'); card.className = 'opportunity-card'; card.tabIndex = 0;
   const meta = document.createElement('small'); meta.textContent = [platformNames[result.platform], ...(result.opportunityTypes ?? []).map(t => opportunityNames[t] ?? t),
     reviewedRejectionLabels[result.reasonCode ?? ''], result.publishedAt ? 'Đăng ' + new Date(result.publishedAt).toLocaleDateString('vi-VN') : '', coverageLabels[result.coverage]].filter(Boolean).join(' · ');
+  if (result.leadTier && result.leadTierLabel) {
+    const tierBadge = document.createElement('span');
+    tierBadge.className = 'lead-tier-badge';
+    tierBadge.dataset.tier = result.leadTier;
+    tierBadge.textContent = result.leadTierLabel + (typeof result.leadScore === 'number' ? ' · ' + result.leadScore + 'đ' : '');
+    card.append(tierBadge);
+  }
   const text = document.createElement('p'); text.className = 'opportunity-post-text'; text.textContent = result.text;
   card.append(meta, text);
   if (result.previouslyCollected) {
@@ -804,9 +817,12 @@ function renderOpportunities() {
   updatePostList(JSON.stringify([state?.run?.id, opportunity.filterMode, resultGroup, typeFilter]), cards);
 }
 function applyState(next: ProductionState, replaceConfig = false) {
+  const previousRunId = state?.run?.id ?? null;
   state = next; connected = true; const connNotice = element('connection-error'); connNotice.hidden = true; delete connNotice.dataset.dismissed;
   setText('version', 'v' + next.version);
-  if (!initialized || replaceConfig) {
+  const externalConfigUpdated = initialized && !configDirty && key(next.config) !== savedConfig;
+  const externalRunStarted = initialized && !!next.run && next.run.id !== previousRunId && active();
+  if (!initialized || replaceConfig || externalConfigUpdated || externalRunStarted) {
     performanceMode.value = 'BALANCED';
     keywords.value = next.config.keywords.join('\n'); minimumPosts.value = String(next.config.minimumPosts);
     const o = next.config.opportunity;
@@ -820,10 +836,11 @@ function applyState(next: ProductionState, replaceConfig = false) {
     spendDaily.value = String(next.config.spendLimits?.dailyUsd ?? DEFAULT_USER_SPEND_LIMITS.dailyUsd);
     rawCap.value = String(o?.rawCap ?? DEFAULT_RAW_CAP); modelBudget.value = String(o?.budgetUsd || DEFAULT_RUN_BUDGET_USD);
     collectComments.checked = o?.commentsEnabled ?? false;
-    savedConfig = key(next.config); initialized = true; configDirty = false; setSaveStatus('Đã lưu trên máy', 'saved');
+    savedConfig = key(next.config); initialized = true; configDirty = false; setError('config-error', ''); setSaveStatus('Đã lưu trên máy', 'saved');
     if (active() && next.run) for (const platform of next.run.platforms) {
       if (platform.profileId) { selectedProfileIds.add(platform.profileId); selectedSources.add(platform.platform); }
     }
+    scheduleUiDraftSync();
   }
   renderAccounts(); renderRun(); updateControls(); void projectUi?.refresh();
   if (next.campaignDraftError && !commandPending) operation(friendlyError(next.campaignDraftError.code, 'Chưa lập được kế hoạch. Hãy thử lại.'), true);
@@ -837,7 +854,11 @@ async function refresh() {
     if (epoch === stateEpoch) {
       const msg = error instanceof Error ? error.message : String(error);
       if (!/PROJECT_BUSY/.test(msg)) {
-        connected = false; const notice = element('connection-error'), wasHidden = notice.hidden; if (notice.dataset.dismissed !== 'true') { notice.hidden = false; if (wasHidden) revealNotice(notice); } updateControls();
+        connected = false; const notice = element('connection-error'), wasHidden = notice.hidden;
+        const codeMatch = msg.match(/\b([A-Z][A-Z0-9_]{2,})\b/);
+        const textNode = document.getElementById('connection-error-text');
+        if (textNode) textNode.textContent = codeMatch ? `Không tải được trạng thái ứng dụng (${codeMatch[1]}).` : 'Không kết nối được với ứng dụng.';
+        if (notice.dataset.dismissed !== 'true') { notice.hidden = false; if (wasHidden) revealNotice(notice); } updateControls();
       }
     }
   } finally { refreshPending = false; }
@@ -871,10 +892,22 @@ function saveConfiguration(): Promise<boolean> {
   saveQueue = result.catch(() => false);
   return result;
 }
+let uiDraftTimer: number | null = null;
+function scheduleUiDraftSync() {
+  if (!initialized || !connected || typeof window.csd.syncUiDraft !== 'function') return;
+  if (uiDraftTimer !== null) window.clearTimeout(uiDraftTimer);
+  uiDraftTimer = window.setTimeout(() => {
+    uiDraftTimer = null;
+    const snapshot = readConfig();
+    if (validateConfig(snapshot)) return;
+    void window.csd.syncUiDraft({ config: snapshot, selectedProfiles: selectableProfiles() }).catch(() => {});
+  }, 120);
+}
 function configChanged() {
   if (pendingStart) { pendingStart = null; operation(''); }
   editRevision++; configDirty = true; setSaveStatus('Rời ô để lưu', 'dirty');
   setError('config-error', ''); updateControls();
+  scheduleUiDraftSync();
 }
 const geminiKeyUi = bindGeminiKeySettings(window.csd.geminiKey, () => commandPending || active() || !!state?.campaignDraftPreparing);
 function startSignature() { return JSON.stringify([readConfig(), selectableProfiles()]); }
@@ -985,6 +1018,7 @@ for (const platform of platforms) {
     }
     renderAccounts();
     updateControls();
+    scheduleUiDraftSync();
   });
   element<HTMLButtonElement>('login-' + platform).addEventListener('click', () => {
     void (async () => {
@@ -1070,3 +1104,95 @@ void refresh();
 window.setInterval(() => { void refresh(); }, 2000);
 
 element('opportunity-type').addEventListener('change', () => { if (state) renderRun(); });
+
+function parseExternalPlanText(raw: string): ExternalPlanInput {
+  const trimmed = raw.trim();
+  if (!trimmed) throw Error('EXTERNAL_PLAN_EMPTY');
+  const fenced = trimmed.match(/```(?:json)?\s*([\s\S]*?)```/i);
+  const candidate = (fenced ? fenced[1]! : trimmed).trim();
+  if (candidate.startsWith('{') || candidate.startsWith('[')) {
+    const parsed: unknown = JSON.parse(candidate);
+    if (Array.isArray(parsed)) {
+      const queries = parsed.filter((item): item is string => typeof item === 'string' && !!item.trim());
+      if (!queries.length) throw Error('EXTERNAL_PLAN_QUERIES_INVALID');
+      return { queries, sourceClient: 'ui-paste' };
+    }
+    if (parsed && typeof parsed === 'object') {
+      const obj = parsed as Record<string, unknown>;
+      const queries = Array.isArray(obj.queries) ? obj.queries : Array.isArray(obj.keywords) ? obj.keywords : null;
+      if (!queries || !queries.length) throw Error('EXTERNAL_PLAN_QUERIES_INVALID');
+      return { ...(obj as unknown as ExternalPlanInput), queries, sourceClient: typeof obj.sourceClient === 'string' ? obj.sourceClient : 'ui-paste' };
+    }
+  }
+  const queries = trimmed
+    .split(/\r?\n/)
+    .map(line => line.replace(/^\s*(?:[-*•]+|\d+[.)])\s*/, '').trim())
+    .filter(line => line && !line.startsWith('#') && !line.startsWith('```'));
+  if (!queries.length) throw Error('EXTERNAL_PLAN_QUERIES_INVALID');
+  return { queries, sourceClient: 'ui-paste' };
+}
+
+(() => {
+  const openBtn = document.getElementById('external-plan-open') as HTMLButtonElement | null;
+  const dialog = document.getElementById('external-plan-dialog') as HTMLDialogElement | null;
+  const form = document.getElementById('external-plan-form') as HTMLFormElement | null;
+  const input = document.getElementById('external-plan-input') as HTMLTextAreaElement | null;
+  const pasteBtn = document.getElementById('external-plan-paste') as HTMLButtonElement | null;
+  const loadBtn = document.getElementById('external-plan-load') as HTMLButtonElement | null;
+  const cancelBtn = document.getElementById('external-plan-cancel') as HTMLButtonElement | null;
+  const summary = document.getElementById('external-plan-summary');
+  const errorBox = document.getElementById('external-plan-error');
+  if (!openBtn || !dialog || !form || !input || !pasteBtn || !loadBtn || !cancelBtn || !summary || !errorBox) return;
+
+  const setDialogError = (msg: string) => { errorBox.textContent = msg; errorBox.hidden = !msg; };
+  const updatePreview = () => {
+    setDialogError('');
+    if (!input.value.trim()) { summary.textContent = ''; return; }
+    try {
+      const parsed = parseExternalPlanText(input.value);
+      const mode = filterModeLabels[currentFilter()];
+      summary.textContent = `Nhận diện ${number(parsed.queries.length)} từ khóa · Mức lọc: ${mode}`;
+    } catch {
+      summary.textContent = 'Chưa nhận diện được JSON hoặc danh sách từ khóa hợp lệ.';
+    }
+  };
+  const submitPlan = async (autoStart: boolean) => {
+    if (commandPending || active()) return;
+    setDialogError('');
+    let plan: ExternalPlanInput;
+    try { plan = parseExternalPlanText(input.value); }
+    catch { setDialogError('Hãy dán khối JSON kế hoạch từ /findlink hoặc danh sách từ khóa (mỗi dòng một từ khóa).'); return; }
+    commandPending = true; updateControls();
+    try {
+      if (configDirty && !await saveConfiguration()) return;
+      const selectedPlatforms = [...new Set(selectableProfiles().map(p => p.platform))];
+      const next = await window.csd.importExternalPlan({
+        ...plan,
+        ...(autoStart && selectedPlatforms.length ? { platforms: selectedPlatforms } : {}),
+        autoStart,
+      });
+      stateEpoch++; applyState(next, true);
+      dialog.close();
+      operation(autoStart ? `Đã nạp ${number(next.config.keywords.length)} từ khóa từ AI và bắt đầu thu thập.` : `Đã nạp ${number(next.config.keywords.length)} từ khóa từ AI.`);
+    } catch (error) {
+      setDialogError(friendlyError(error, 'Không thể nạp kế hoạch từ AI. Kiểm tra định dạng và tài khoản đã đăng nhập.'));
+    } finally { commandPending = false; updateControls(); }
+  };
+
+  openBtn.addEventListener('click', () => {
+    if (openBtn.disabled) return;
+    setDialogError('');
+    updatePreview();
+    dialog.showModal();
+    input.focus();
+  });
+  pasteBtn.addEventListener('click', () => {
+    void navigator.clipboard.readText()
+      .then(text => { input.value = text; updatePreview(); })
+      .catch(() => setDialogError('Không đọc được Clipboard. Hãy bấm Ctrl+V trực tiếp vào ô bên dưới.'));
+  });
+  input.addEventListener('input', updatePreview);
+  cancelBtn.addEventListener('click', () => dialog.close());
+  loadBtn.addEventListener('click', () => { void submitPlan(false); });
+  form.addEventListener('submit', event => { event.preventDefault(); void submitPlan(true); });
+})();

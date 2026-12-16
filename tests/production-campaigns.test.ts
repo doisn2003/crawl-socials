@@ -229,3 +229,16 @@ test('getState reads config after asynchronous account lookup to avoid a mixed o
   service.saveConfig({ schemaVersion: 2, keywords: ['legacy keyword'], minimumPosts: 7, opportunity: changed });
   hold.release(); assert.equal((await pending).config.opportunity!.prompt, changed.prompt);
 }));
+
+test('getState surfaces campaignDraftError instead of failing when a saved draft cannot be validated', async () => temporary(async directory => {
+  const h = fixture(directory);
+  const prepared = await h.service.prepareCampaign();
+  const runId = prepared.campaignDraft!.runId;
+  // Corrupt the saved draft pointer so readDraft fails while keeping the app state readable.
+  atomicJson(join(directory, 'collections', runId, 'opportunity', 'draft.json'), { schemaVersion: 1, runId, revision: 'invalid', status: 'DRAFT' });
+  const restarted = createProductionService(h.serviceInput);
+  const state = await restarted.getState();
+  assert.equal(state.campaignDraft, undefined);
+  assert.equal(state.campaignDraftError?.runId, runId);
+  assert.equal(state.campaignDraftError?.code, 'DRAFT_POINTER_INVALID');
+}));

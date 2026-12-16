@@ -23,11 +23,14 @@ import { createOpportunityPipeline } from '../application/opportunity-pipeline.j
 import { prepareSemanticDraft, continueSemanticDraft } from '../application/campaign-drafts.js';
 import { runParallelCollectors } from '../application/parallel-collector.js';
 import { createUserConfigStore, parseUserConfig } from '../infrastructure/config/user-config.js';
+import { isBrowserProfileId } from '../domain/browser-profile.js';
+import type { Platform, UiDraftSnapshot, UserConfig } from '../shared/production-api.js';
 import { throughput, GEMINI_35_PROJECT_LIMITS } from '../shared/throughput.js';
 import { createRequestScheduler, type RequestScheduler } from '../infrastructure/llm/request-scheduler.js';
 import { unassessedGateway } from '../application/filter-policy.js';
 import { createDurableSpend, REBUILD_MODEL } from '../infrastructure/llm/durable-spend.js';
 import { DEFAULT_USER_SPEND_LIMITS } from '../shared/collection-limits.js';
+import { startLocalBridge, type LocalBridgeHandle } from './local-bridge.js';
 
 async function bootstrap() {
   const paths = runtimePaths(app.getPath('appData'));
@@ -141,6 +144,8 @@ async function bootstrap() {
   let projectChanging = false;
   let backgroundBackup: { controller: AbortController; done: Promise<unknown> } | null = null;
   let projectWork: Promise<unknown> | null = null;
+  let localBridge: LocalBridgeHandle | null = null;
+  let liveUiDraft: { projectId: string; config: UserConfig; selectedProfiles: { platform: Platform; profileId: string }[] } | null = null;
   let closing = false, shutdownComplete = false;
   async function boundedWait(work: Promise<unknown>, ms: number) {
     work.catch(() => {});
@@ -160,6 +165,7 @@ async function bootstrap() {
     event.preventDefault(); if (closing) return; closing = true;
     if (backupTimer) clearInterval(backupTimer);
     void stopBackgroundBackup()
+      .then(() => boundedWait(localBridge?.close() ?? Promise.resolve(), 2000))
       .then(() => boundedWait(Promise.resolve(projectWork), 4000))
       .then(() => boundedWait(service.shutdown(), 4000))
       .then(() => boundedWait(browserHost.shutdown(), 4000))
@@ -220,6 +226,7 @@ async function bootstrap() {
         discoveryStore.close();
         try { return await work(); }
         finally {
+          liveUiDraft = null;
           service = createService();
           discoveryStore = createDiscoveryStore(join(projects.activeDirectory(), 'discovery.sqlite'));
         }
@@ -261,6 +268,25 @@ async function bootstrap() {
     'csd:campaign:update': value => service.updateCampaign(value),
     'csd:preset:save': value => service.saveCampaignPreset(value),
     'csd:preset:apply': value => service.applyCampaignPreset(value),
+    'csd:ui-draft': value => {
+      if (!value || typeof value !== 'object' || Array.isArray(value)) throw Error('CONFIG_INVALID');
+      const v = value as Partial<UiDraftSnapshot>;
+      const { spendLimits: _spendLimits, ...parsedConfig } = parseUserConfig(v.config);
+      const selectedProfiles = Array.isArray(v.selectedProfiles)
+        ? v.selectedProfiles
+          .filter((item): item is { platform: Platform; profileId: string } =>
+            !!item && typeof item === 'object'
+            && (item.platform === 'facebook' || item.platform === 'threads')
+            && isBrowserProfileId(item.profileId))
+          .slice(0, 50)
+        : [];
+      liveUiDraft = { projectId: projects.state().activeProjectId, config: parsedConfig, selectedProfiles };
+    },
+    'csd:external-plan:import': value => modelCommand(() => {
+      const currentProjectId = projects.state().activeProjectId;
+      const uiDraft = liveUiDraft?.projectId === currentProjectId ? liveUiDraft : null;
+      return service.importExternalPlan(value, uiDraft ? { uiConfig: uiDraft.config, uiSelectedProfiles: uiDraft.selectedProfiles } : {});
+    }),
     'csd:retained:list': () => service.listRetainedSources(),
     'csd:retained:choose-root': async () => {
       if (choosingRetainedRoot) throw Error('RETAINED_PICKER_BUSY');
@@ -338,6 +364,43 @@ async function bootstrap() {
   }, 30000);
   backupTimer.unref();
   await mainWindow.loadFile(uiFile);
+  if (process.env.FINDLINK_DISABLE_LOCAL_BRIDGE !== '1') {
+    try {
+      localBridge = await startLocalBridge({
+        userDataDirectory: paths.userData,
+        version: app.getVersion(),
+        isBusy: () => closing || projectChanging || keyChanging,
+        getProjectState: () => projects.state(),
+        getProductionState: async () => {
+          const state = await service.getState();
+          const currentProjectId = projects.state().activeProjectId;
+          const uiDraft = liveUiDraft?.projectId === currentProjectId ? liveUiDraft : null;
+          return {
+            ...state,
+            config: { ...(uiDraft ? uiDraft.config : state.config), spendLimits: machineSpendLimits() },
+          };
+        },
+        getSelectedProfiles: () => {
+          const currentProjectId = projects.state().activeProjectId;
+          return liveUiDraft?.projectId === currentProjectId ? liveUiDraft.selectedProfiles : [];
+        },
+        importExternalPlan: value => modelCommand(() => {
+          const currentProjectId = projects.state().activeProjectId;
+          const uiDraft = liveUiDraft?.projectId === currentProjectId ? liveUiDraft : null;
+          return service.importExternalPlan(value, uiDraft ? { uiConfig: uiDraft.config, uiSelectedProfiles: uiDraft.selectedProfiles } : {});
+        }),
+        stopRun: () => service.stop(),
+        onStarted: () => {
+          if (window && !window.isDestroyed()) {
+            if (window.isMinimized()) window.restore();
+            window.show();
+          }
+        },
+      });
+    } catch {
+      console.error('CSD_LOCAL_BRIDGE_FAILED');
+    }
+  }
 }
 void bootstrap().catch(() => {
   console.error('CSD_STARTUP_FAILED');

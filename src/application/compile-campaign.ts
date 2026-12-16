@@ -1,4 +1,5 @@
 import { CAMPAIGN_PLAN_VERSION, GROUNDED_CONSTRAINT_PLANNER_POLICY, OPPORTUNITY_FILTER_VERSION, campaignVersion, validateCampaignPlan } from '../domain/campaign-plan.js';
+import { MAX_SEARCH_QUERIES } from '../shared/collection-limits.js';
 import type { CampaignConstraintEvidence, CampaignConstraintField, CampaignConstraintIssue, CampaignConstraintProvenance,
   CampaignConstraintSource, CampaignConstraintUnresolved, CampaignConstraintValues, CampaignPlan, CampaignPlanInput, CampaignPlannerPolicy, CampaignQuery, QueryFamily } from '../domain/campaign-plan.js';
 import type { SourceKind } from '../domain/conversation.js';
@@ -280,7 +281,7 @@ export function campaignFromModel(input: CampaignPlanInput, value: unknown, now 
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw Error('CAMPAIGN_MODEL_INVALID');
   const plan = value as Record<string, unknown>;
   if (typeof plan.topic !== 'string' || !plan.topic.trim() || plan.topic.length > 300) throw Error('CAMPAIGN_MODEL_TOPIC_INVALID');
-  if (!Array.isArray(plan.queries) || plan.queries.length < 1 || plan.queries.length > (literal ? 240 : 48)) throw Error('CAMPAIGN_MODEL_QUERIES_INVALID');
+  if (!Array.isArray(plan.queries) || plan.queries.length < 1 || plan.queries.length > (literal ? MAX_SEARCH_QUERIES : 48)) throw Error('CAMPAIGN_MODEL_QUERIES_INVALID');
   const generatedQueries: CampaignQuery[] = plan.queries.map(q => {
     if (!q || typeof q !== 'object' || typeof q.text !== 'string' || typeof q.family !== 'string') throw Error('CAMPAIGN_MODEL_QUERY_INVALID');
     return { text: q.text.normalize('NFC').trim(), family: q.family as QueryFamily, platforms: ['threads', 'facebook'] };

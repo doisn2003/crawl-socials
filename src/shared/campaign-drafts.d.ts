@@ -42,7 +42,7 @@ export interface CampaignDraftCost {
   basis: 'TOKEN_USAGE_AT_SNAPSHOT_LIST_PRICE_NOT_INVOICE';
 }
 export interface CampaignDraftSource {
-  kind: 'PLANNER' | 'PRESET';
+  kind: 'PLANNER' | 'PRESET' | 'EXTERNAL_AI';
   sourceCampaignVersion: string;
   presetId?: string; presetVersion?: string; sourceRunId?: string;
   plannerRequestHash?: string; plannerInvocationId?: string;
@@ -81,4 +81,34 @@ export interface SaveCampaignPresetRequest {
 }
 export interface ApplyCampaignPresetRequest {
   presetId: string; presetVersion: string; runtime: CampaignPresetRuntime;
+}
+export interface ExternalPlanQueryInput {
+  text: string;
+  family?: 'REQUEST' | 'EXPERIENCE' | 'COMPARISON' | 'PROBLEM' | 'USE_CASE' | 'BROAD';
+  platforms?: ('facebook' | 'threads')[];
+}
+export interface ExternalPlanInput {
+  /** Keywords/queries produced by the external Desktop AI (plain strings or structured objects). */
+  queries: Array<string | ExternalPlanQueryInput>;
+  /** Natural-language prompt summary; optional in OFF mode, recommended in AI filter modes. */
+  prompt?: string;
+  brandContext?: string;
+  topic?: string;
+  audience?: string[];
+  needs?: string[];
+  participation_intents?: string[];
+  research_intents?: string[];
+  inclusions?: string[];
+  exclusions?: string[];
+  required_geographies?: string[];
+  preferred_geographies?: string[];
+  assumptions?: string[];
+  /** Custom 4-tier lead ranking preferences authored by the Desktop AI. */
+  ranking?: import('./lead-ranking.js').LeadRankingPreferences;
+  /** Optional platform filter when starting; defaults to all authenticated platforms. */
+  platforms?: ('facebook' | 'threads')[];
+  /** Whether to immediately start collection after importing (default false for plan, true for start). */
+  autoStart?: boolean;
+  /** Optional source label for audit metadata (e.g. 'antigravity', 'claude-desktop', 'chatgpt-paste'). */
+  sourceClient?: string;
 }

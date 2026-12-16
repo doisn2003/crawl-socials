@@ -109,3 +109,10 @@
 .comments-toggle input:focus-visible + .comments-switch { outline: 2px solid #6253aa; outline-offset: 2px; }
 .comments-toggle input:disabled + .comments-switch { opacity: .55; }
 #comments-warning { margin: 10px 0 4px; padding: 8px 10px; color: #6e4d0d; background: #fff4d6; border-left: 3px solid #dcae49; border-radius: 6px; font-size: .9rem; }
+.lead-tier-badge { display: inline-block; margin-bottom: 6px; padding: 2px 9px; border-radius: 999px; font-size: .78rem; font-weight: 600; letter-spacing: .01em; }
+.lead-tier-badge[data-tier="TIER_1_HOT"] { background: #fde8ef; color: #a3184b; border: 1px solid #f5b8cd; }
+.lead-tier-badge[data-tier="TIER_2_WARM"] { background: #fff2df; color: #9c4d08; border: 1px solid #f4cc92; }
+.lead-tier-badge[data-tier="TIER_3_EXPANDED"] { background: #e8f5ee; color: #196943; border: 1px solid #b4dfc7; }
+.lead-tier-badge[data-tier="TIER_4_ADJACENT"] { background: #eef1f7; color: #475569; border: 1px solid #cbd5e1; }
+.external-plan-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin: 10px 0; }
+#external-plan-input { width: 100%; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: .85rem; }

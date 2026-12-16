@@ -4,6 +4,7 @@ import { enforceContentLanguage } from './content-language.js';
 import { validateConversationDecision, type ConversationDecisionInput } from './conversation-decision.js';
 import type { FilterMode } from '../shared/filter-policy.js';
 import { POST_ONLY_EVIDENCE_SCOPE, postOnlyEvidenceView } from './post-only-evidence.js';
+import { rankDecisionAttributes } from './lead-ranking.js';
 
 export const OPPORTUNITY_TYPES = ['DIRECT_NEED', 'LATENT_PROBLEM', 'PERSONAL_DESIRE', 'EXPERIENCE', 'DISCUSSION', 'INTEREST', 'CONTEXT'] as const;
 export type OpportunityType = typeof OPPORTUNITY_TYPES[number];
@@ -55,15 +56,17 @@ export function opportunityPolicy(mode: FilterMode, v: OpportunityEvidence): { c
 export function opportunityEvidenceDecision(plan: CampaignPlan, snapshot: ConversationSnapshot, v: OpportunityEvidence, model: string,
   reviewState = 'NOT_SELECTED'): ConversationDecisionInput {
   const view = postOnlyEvidenceView(snapshot), policy = opportunityPolicy(plan.filter_mode ?? 'STANDARD', v);
+  const rawAttributes = { evidence_scope: POST_ONLY_EVIDENCE_SCOPE, need_summary: v.why, opportunity_types: v.opportunities.join(','),
+      topic_relation: v.topic, promotion: v.promotion, actor: v.actor, usefulness: v.usefulness, goal_fit: v.goal_fit,
+      hard: v.hard, temporal_status: v.time, signal_strength: v.goal_fit === 'EXACT' ? 3 : v.usefulness === 'CONCRETE' ? 2 : 1,
+      review_state: reviewState, evidence_json: JSON.stringify(v) };
+  const ranked = policy.classification === 'SUITABLE' ? rankDecisionAttributes(rawAttributes) : null;
   const decision: ConversationDecisionInput = { campaign_id: plan.campaign_id, campaign_version: plan.version,
     filter_version: plan.filter_version, snapshot_id: snapshot.id, classification: policy.classification,
     assessment_status: policy.classification === null ? 'PENDING' : 'ASSESSED', reason_code: policy.reason,
     evidence_ids: v.ev.map(e => view.spans[e]!.id), model, intents: [...v.opportunities],
     action_target: policy.classification === 'SUITABLE' && view.post ? { entity_id: view.post.entity_id, type: 'POST' } : null,
-    attributes: { evidence_scope: POST_ONLY_EVIDENCE_SCOPE, need_summary: v.why, opportunity_types: v.opportunities.join(','),
-      topic_relation: v.topic, promotion: v.promotion, actor: v.actor, usefulness: v.usefulness, goal_fit: v.goal_fit,
-      hard: v.hard, temporal_status: v.time, signal_strength: v.goal_fit === 'EXACT' ? 3 : v.usefulness === 'CONCRETE' ? 2 : 1,
-      review_state: reviewState, evidence_json: JSON.stringify(v) } };
+    attributes: { ...rawAttributes, ...(ranked ? { lead_tier: ranked.tier, lead_tier_label: ranked.tierLabel, lead_score: ranked.score } : {}) } };
   const guarded = enforceContentLanguage(plan, view, decision);
   validateConversationDecision(guarded, view);
   return guarded;

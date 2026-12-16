@@ -34,6 +34,7 @@ import { postOnlyEvidenceView } from '../domain/post-only-evidence.js';
 import { createCoverageExpansion, initialDiscoveryQueries, type CoverageExpansionRequest } from './coverage-queries.js';
 import { recoverPostAssessmentJobs } from './post-assessment-recovery.js';
 import { opportunityCounts } from '../infrastructure/storage/conversation-assessment.js';
+import { compareLeadRanks, rankDecisionAttributes, validateLeadRankingPreferences, type LeadRankingPreferences } from '../domain/lead-ranking.js';
 
 export interface ConversationCollectInput {
   window: WebContents; platform: Platform; root: { id: string; url: string }; runId: string;
@@ -148,6 +149,15 @@ export async function createOpportunityPipeline(input: OpportunityPipelineInput)
   } else atomicJson(recipeFile, { recipe, recipe_sha256: recipeHash, recorded_at: new Date().toISOString(), backfilled_on_resume: campaignExisted });
   const rankingPin = pinRankingRecipe({ directory, campaign: baselineCampaign, campaignExisted });
   const rankingOptions = rankingPin.recipe.source_priority === null ? {} : { source_priority: rankingPin.recipe.source_priority };
+  const leadRankingFile = join(directory, 'lead-ranking-preferences.json');
+  let leadRankingPreferences: LeadRankingPreferences | null = null;
+  if (existsSync(leadRankingFile)) {
+    try {
+      const raw = JSON.parse(readFileSync(leadRankingFile, 'utf8')) as Record<string, unknown>;
+      const { schemaVersion: _sv, ...rest } = raw;
+      leadRankingPreferences = validateLeadRankingPreferences(rest);
+    } catch { leadRankingPreferences = null; }
+  }
   const storagePolicy = pinStoragePolicy({ directory, campaignSha256: contentHash(baselineCampaign), existingRun: campaignExisted,
     ...(input.storageLimits ? { limits: input.storageLimits } : {}) });
   if (!campaignExisted) atomicJson(campaignFile, baselineCampaign);
@@ -235,13 +245,21 @@ export async function createOpportunityPipeline(input: OpportunityPipelineInput)
       for (const classification of ['SUITABLE', 'NOT_SUITABLE'] as const) {
         const results = await store.results(context, { classification, limit: 20,
           ...(rebuild ? { latestObservedFirst: true } : { ranked: true, ...rankingOptions }) });
+        if (classification === 'SUITABLE') {
+          results.sort((a, b) => compareLeadRanks(
+            rankDecisionAttributes(a.decision.attributes, leadRankingPreferences),
+            rankDecisionAttributes(b.decision.attributes, leadRankingPreferences),
+          ) || Date.parse(b.snapshot.observed_at) - Date.parse(a.snapshot.observed_at));
+        }
         for (const { snapshot, decision } of results) {
           const target = [snapshot.post, ...snapshot.comments].find(e => e?.entity_id === (decision.action_target?.entity_id ?? decision.goal_assessment?.candidate_entity_id)) ?? snapshot.post;
           if (excludedRoots.has(snapshot.platform + ':' + snapshot.root_post_id)) continue;
+          const leadRank = classification === 'SUITABLE' ? rankDecisionAttributes(decision.attributes, leadRankingPreferences) : null;
           preview.push({ platform: snapshot.platform, rootId: snapshot.root_post_id,
           classification, text: (target?.text ?? '').slice(0, 900), link: target?.permalink ?? snapshot.post?.permalink ?? '',
           reason: String(decision.attributes?.need_summary ?? decision.reason_code), reasonCode: decision.reason_code,
           opportunityTypes: String(decision.attributes?.opportunity_types ?? '').split(',').filter(Boolean), publishedAt: snapshot.post?.published_at ?? null,
+          ...(leadRank ? { leadTier: leadRank.tier, leadTierLabel: leadRank.tierLabel, leadScore: leadRank.score, topicRelation: leadRank.topicRelation } : {}),
           ...(decision.goal_assessment ? { conditions: goalConditions(decision) } : {}),
           evidence: snapshot.spans.filter(s => decision.evidence_ids.includes(s.id)).map(s => s.text.slice(0, 600)),
           previouslyCollected: previouslyCollected(snapshot), assessmentReused: decision.attributes?.project_assessment_reused === true,
@@ -795,13 +813,20 @@ export async function createOpportunityPipeline(input: OpportunityPipelineInput)
       for (const classification of ['SUITABLE', 'NOT_SUITABLE'] as const) {
         const matches = exported.conversations.filter(result => classification === 'SUITABLE'
           ? result.decision.classification === 'SUITABLE' : result.decision.classification !== null && result.decision.classification !== 'SUITABLE');
-        if (rebuild) matches.sort((a, b) => Date.parse(b.snapshot.observed_at) - Date.parse(a.snapshot.observed_at));
+        if (classification === 'SUITABLE') {
+          matches.sort((a, b) => compareLeadRanks(
+            rankDecisionAttributes(a.decision.attributes, leadRankingPreferences),
+            rankDecisionAttributes(b.decision.attributes, leadRankingPreferences),
+          ) || Date.parse(b.snapshot.observed_at) - Date.parse(a.snapshot.observed_at));
+        } else if (rebuild) matches.sort((a, b) => Date.parse(b.snapshot.observed_at) - Date.parse(a.snapshot.observed_at));
         for (const { snapshot, decision } of matches.slice(0, 20)) {
           const target = [snapshot.post, ...snapshot.comments].find(e => e?.entity_id === (decision.action_target?.entity_id ?? decision.goal_assessment?.candidate_entity_id)) ?? snapshot.post;
           if (excludedRoots.has(snapshot.platform + ':' + snapshot.root_post_id)) continue;
+          const leadRank = classification === 'SUITABLE' ? rankDecisionAttributes(decision.attributes, leadRankingPreferences) : null;
           preview.push({ platform: snapshot.platform, rootId: snapshot.root_post_id, classification, text: (target?.text ?? '').slice(0, 900), link: target?.permalink ?? snapshot.post?.permalink ?? '',
             reason: String(decision.attributes?.need_summary ?? decision.reason_code), reasonCode: decision.reason_code,
           opportunityTypes: String(decision.attributes?.opportunity_types ?? '').split(',').filter(Boolean), publishedAt: snapshot.post?.published_at ?? null, evidence: snapshot.spans.filter(span => decision.evidence_ids.includes(span.id)).map(span => span.text.slice(0, 600)),
+            ...(leadRank ? { leadTier: leadRank.tier, leadTierLabel: leadRank.tierLabel, leadScore: leadRank.score, topicRelation: leadRank.topicRelation } : {}),
             ...(decision.goal_assessment ? { conditions: goalConditions(decision) } : {}),
             previouslyCollected: previouslyCollected(snapshot), assessmentReused: decision.attributes?.project_assessment_reused === true,
           ...(typeof decision.attributes?.project_source_filter_mode === 'string' ? { assessmentSourceMode: decision.attributes.project_source_filter_mode } : {}),
@@ -826,7 +851,7 @@ export async function createOpportunityPipeline(input: OpportunityPipelineInput)
       const resolutionJobs = await store.jobs(undefined, undefined, ['ROOT_RESOLVE']);
       return { campaign, evaluation: activeEvaluation ? { source_context: activeEvaluation.manifest.source_context,
         context, recipe_sha256: activeEvaluation.manifest.recipe_sha256, policy: 'PRIMARY_PLUS_FOCUSED_VERIFIER' } : null,
-        ranking: structuredClone(rankingPin), runtime_limits: runtimeLimits, storage: { policy: structuredClone(storagePolicy), usage: storageUsage ? { ...storageUsage } : null, stop_reason: storageStopReason },
+        ranking: structuredClone(rankingPin), ...(leadRankingPreferences ? { lead_ranking_preferences: structuredClone(leadRankingPreferences) } : {}), runtime_limits: runtimeLimits, storage: { policy: structuredClone(storagePolicy), usage: storageUsage ? { ...storageUsage } : null, stop_reason: storageStopReason },
         root_resolution: { attempt_limit: 50, attempts: resolutionJobs.reduce((sum, job) => sum + job.attempts, 0),
         jobs: resolutionJobs.length, succeeded_jobs: resolutionJobs.filter(job => job.state === 'SUCCEEDED').length,
         remaining_jobs: resolutionJobs.filter(job => ['PENDING', 'RETRY', 'PAUSED', 'RUNNING'].includes(job.state)).length },

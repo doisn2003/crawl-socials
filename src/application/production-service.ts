@@ -15,7 +15,7 @@ import { prepareDiscoveryAttempt } from './discovery-attempt.js';
 import { readActiveEvaluation } from './evaluation-upgrade.js';
 import type { ActiveEvaluation } from './evaluation-upgrade.js';
 import { contentHash } from '../domain/conversation.js';
-import { applyPreset, CampaignDraftPreparationError, listPresets, markDraftStarted, prepareDraft, readDraft, readDraftCost,
+import { applyPreset, CampaignDraftPreparationError, listPresets, markDraftStarted, normalizeExternalPlanInput, prepareDraft, prepareExternalDraft, readDraft, readDraftCost,
   resolveDraftForStart, savePreset, updateDraft } from './campaign-drafts.js';
 import type { ResolvedCampaignDraft } from './campaign-drafts.js';
 import { prepareSemanticDraft, continueSemanticDraft, readDialogue } from './campaign-drafts.js';
@@ -83,17 +83,31 @@ export function createProductionService(input: {
       || !/^[0-9a-f]{64}$/u.test(pointer.configHash) || (pointer.state === 'FAILED' && (typeof pointer.errorCode !== 'string' || !/^[A-Z][A-Z0-9_]{1,100}$/u.test(pointer.errorCode)))) throw Error('CAMPAIGN_DRAFT_STATE_INVALID');
     return pointer;
   }
+  function safeDraftCost(runId: string) {
+    try { return readDraftCost({ directory: input.directory, runId }); }
+    catch {
+      return { capturedAt: new Date(0).toISOString(), model: 'UNKNOWN', budgetUsd: 0, measuredUsd: 0,
+        unknownUpperUsd: 0, reservedUsd: 0, remainingUsd: 0, billableAttempts: 0, cacheHits: 0,
+        basis: 'TOKEN_USAGE_AT_SNAPSHOT_LIST_PRICE_NOT_INVOICE' as const };
+    }
+  }
   function campaignState(): Pick<ProductionState, 'campaignDraft' | 'campaignDialogue' | 'campaignDraftPreparing' | 'campaignDraftError' | 'campaignPresets'> {
     const pointer = readDraftPointer(), presets = listPresets({ directory: input.directory });
-    const draft = pointer?.state === 'READY' ? readDraft({ directory: input.directory, runId: pointer.runId }) : null;
-    const dialogue = pointer && (pointer.state === 'CLARIFYING' || (pointer.state === 'READY' && draft?.status === 'DRAFT'))
+    let draft: ReturnType<typeof readDraft> | null = null;
+    let draftReadError: string | null = null;
+    if (pointer?.state === 'READY') {
+      try { draft = readDraft({ directory: input.directory, runId: pointer.runId }); }
+      catch (error) { draftReadError = code(error); }
+    }
+    const dialogue = pointer && !draftReadError && (pointer.state === 'CLARIFYING' || (pointer.state === 'READY' && draft?.status === 'DRAFT'))
       ? readDialogue({ directory: input.directory, runId: pointer.runId }) : null;
     return { ...(dialogue ? { campaignDialogue: dialogue } : {}), ...(presets.length ? { campaignPresets: presets } : {}), ...(pointer?.state === 'READY'
-      ? draft?.status === 'DRAFT' ? { campaignDraft: draft } : {}
-      : pointer?.state === 'PREPARING' && preparingDraft ? { campaignDraftPreparing: { runId: pointer.runId, cost: readDraftCost({ directory: input.directory, runId: pointer.runId }) } }
+      ? draftReadError ? { campaignDraftError: { code: draftReadError, runId: pointer.runId, cost: safeDraftCost(pointer.runId) } }
+      : draft?.status === 'DRAFT' ? { campaignDraft: draft } : {}
+      : pointer?.state === 'PREPARING' && preparingDraft ? { campaignDraftPreparing: { runId: pointer.runId, cost: safeDraftCost(pointer.runId) } }
       : pointer?.state === 'FAILED' || pointer?.state === 'PREPARING' ? { campaignDraftError: {
         code: pointer.state === 'PREPARING' ? 'DRAFT_PREPARATION_INTERRUPTED' : pointer.errorCode!, runId: pointer.runId,
-        cost: readDraftCost({ directory: input.directory, runId: pointer.runId }) } } : {}) };
+        cost: safeDraftCost(pointer.runId) } } : {}) };
   }
   let run: RunState | null = null, starting = false, preparingDraft = false, stopped = false, executing = false, work: Promise<void> | null = null;
   let pipeline: OpportunityPipeline | null = null;
@@ -484,7 +498,7 @@ export function createProductionService(input: {
               if (Date.now() - lastSaved > 1500) { saveRun(); lastSaved = Date.now(); }
             } });
           item.count = accountRows(item).length; item.reason = receipt.stop_reason;
-          const regular = ['TARGET_REACHED', 'INTENT_TARGET_REACHED', 'RAW_BUDGET_REACHED', 'MODEL_PAUSED', 'QUERY_BUDGET_COMPLETE', 'REPLAY_BUDGET_REACHED', 'SOURCE_EXHAUSTED', 'NO_PROGRESS', 'USER_STOP', 'RUN_DEADLINE', 'WINDOW_CLOSED', 'RESOURCE_MEMORY_WAIT'];
+          const regular = ['TARGET_REACHED', 'INTENT_TARGET_REACHED', 'RAW_BUDGET_REACHED', 'MODEL_PAUSED', 'QUERY_BUDGET_COMPLETE', 'REPLAY_BUDGET_REACHED', 'SOURCE_EXHAUSTED', 'NO_PROGRESS', 'USER_STOP', 'RUN_DEADLINE', 'WINDOW_CLOSED', 'RESOURCE_MEMORY_WAIT', 'RESOURCE_YIELD'];
           item.state = !regular.includes(item.reason) && !storageStopped(item.reason) ? 'FAILED' : !pipeline && !storageStopped(item.reason) && item.count >= currentRun.minimumPosts ? 'COMPLETED' : 'STOPPED';
           if (receipt.session_flush && receipt.session_flush !== 'OK') { item.state = 'FAILED'; item.reason = 'SESSION_SAVE_FAILED'; }
           if (item.profileId && /ACCOUNT_BARRIER|LOGIN_REQUIRED/.test(item.reason)) blockedProfiles.add(item.profileId);
@@ -645,6 +659,7 @@ export function createProductionService(input: {
       try {
         const config = configStore.read().opportunity; if (!config?.enabled) throw Error('DRAFT_OPPORTUNITY_REQUIRED');
         if (config.filterMode === 'OFF') throw Error('OFF_MODEL_CALL_FORBIDDEN');
+        if (!config.prompt.trim()) throw Error('CAMPAIGN_PROMPT_INVALID');
         const configHash = contentHash(config), pointer = readDraftPointer();
         if (pointer?.state === 'CLARIFYING' && pointer.configHash === configHash) return await getState();
         if (pointer?.state === 'READY' && pointer.configHash === configHash) {
@@ -715,6 +730,71 @@ export function createProductionService(input: {
         atomicJson(activeDraftFile, { schemaVersion: 1, state: 'READY', runId: draft.runId, configHash: draft.configHash });
         return await getState();
       } finally { starting = false; }
+    },
+    async importExternalPlan(value: unknown, options: {
+      uiConfig?: UserConfig;
+      uiSelectedProfiles?: { platform: Platform; profileId: string }[];
+    } = {}): Promise<ProductionState> {
+      if (active(run) || starting || executing || preparingDraft) throw Error('COLLECTION_BUSY');
+      const plan = normalizeExternalPlanInput(value);
+      const currentConfig = options.uiConfig ?? configStore.read();
+      const baseOpportunity: OpportunityConfig = currentConfig.opportunity ?? {
+        enabled: true,
+        filterMode: 'OFF',
+        languageScope: 'VIETNAMESE',
+        timeRange: DEFAULT_TIME_RANGE,
+        prompt: '',
+        brandContext: '',
+        totalTarget: currentConfig.minimumPosts || 1000,
+        rawCap: Math.max(5000, currentConfig.minimumPosts || 1000),
+        budgetUsd: 0,
+        commentsEnabled: false,
+      };
+      const isOff = baseOpportunity.filterMode === 'OFF';
+      const promptText = plan.prompt ?? (baseOpportunity.prompt.trim() || plan.topic || plan.keywords.slice(0, 8).join(', '));
+      const brandContextText = plan.brandContext !== undefined ? plan.brandContext : baseOpportunity.brandContext;
+      const nextOpportunity: OpportunityConfig = {
+        ...baseOpportunity,
+        enabled: true,
+        filterMode: baseOpportunity.filterMode ?? 'OFF',
+        languageScope: baseOpportunity.languageScope ?? 'VIETNAMESE',
+        timeRange: baseOpportunity.timeRange ?? DEFAULT_TIME_RANGE,
+        budgetUsd: isOff ? 0 : (baseOpportunity.budgetUsd > 0 ? baseOpportunity.budgetUsd : 3),
+        rawCap: Math.max(baseOpportunity.rawCap, baseOpportunity.totalTarget),
+        prompt: promptText,
+        brandContext: brandContextText,
+      };
+      let draftRef: CampaignDraftReference | undefined;
+      starting = true;
+      try {
+        if (!isOff) {
+          const draft = prepareExternalDraft({ directory: input.directory, config: nextOpportunity, plan });
+          configStore.save({ ...currentConfig, schemaVersion: 2, keywords: plan.keywords, opportunity: draft.config });
+          atomicJson(activeDraftFile, { schemaVersion: 1, state: 'READY', runId: draft.runId, configHash: draft.configHash });
+          draftRef = { runId: draft.runId, revision: draft.revision, configHash: draft.configHash };
+        } else {
+          configStore.save({
+            ...currentConfig,
+            schemaVersion: 2,
+            keywords: plan.keywords,
+            opportunity: nextOpportunity,
+          });
+        }
+      } finally { starting = false; }
+      if (!plan.autoStart) return await getState();
+      const available = await accounts();
+      const readyAccounts = available.filter(account => account.authenticated && !account.persistenceError);
+      const allowedPlatforms = plan.platforms ? new Set(plan.platforms) : null;
+      const uiSelected = !allowedPlatforms && options.uiSelectedProfiles?.length
+        ? options.uiSelectedProfiles.filter(item => readyAccounts.some(a => a.id === item.profileId && a.platform === item.platform))
+        : [];
+      const profiles = uiSelected.length
+        ? uiSelected
+        : readyAccounts
+          .filter(account => !allowedPlatforms || allowedPlatforms.has(account.platform))
+          .map(account => ({ platform: account.platform, profileId: account.id }));
+      if (!profiles.length) throw Error('LOGIN_REQUIRED');
+      return await this.start({ profiles, ...(draftRef ? { draft: draftRef } : {}) });
     },
     async login(value: unknown) {
       if (active(run) || starting || executing) throw Error('COLLECTION_BUSY');

@@ -48,3 +48,5 @@ secrets/
 # Source implementations are not credential data.
 !src/infrastructure/secrets/
 !src/infrastructure/secrets/*.ts
+CLAUDE.md
+

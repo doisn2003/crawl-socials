@@ -9,7 +9,9 @@ import type { CampaignPlan, CampaignPlannerPolicy } from '../domain/campaign-pla
 import { parseOpportunityConfig } from '../infrastructure/config/user-config.js';
 import { createCampaignModelGateway } from '../infrastructure/llm/campaign-model-gateway.js';
 import { classifierRecipe } from './classification-service.js';
-import { compileCampaign, plannerRecipeHash } from './compile-campaign.js';
+import { compileCampaign, campaignFromModel, plannerRecipeHash } from './compile-campaign.js';
+import { MAX_SEARCH_QUERIES } from '../shared/collection-limits.js';
+import { validateLeadRankingPreferences, type LeadRankingPreferences } from '../domain/lead-ranking.js';
 import { pinPlannerRecipe } from './planner-recipe-pin.js';
 import { SEMANTIC_PLANNER_POLICY, OPPORTUNITY_PLANNER_POLICY, INTENT_OPPORTUNITY_FILTER_VERSION } from '../domain/campaign-plan.js';
 import { compileSemanticTurn } from './semantic-campaign.js';
@@ -20,7 +22,7 @@ import type { JsonModelResult, ModelGateway } from './ports/model-gateway.js';
 import type { OpportunityConfig } from '../shared/production-api.js';
 import type { ApplyCampaignPresetRequest, CampaignCriteria, CampaignCriteriaOverride, CampaignCriteriaPatch,
   CampaignDraftCost, CampaignDraftSource, CampaignDraftView, CampaignPresetRuntime, CampaignPresetView,
-  SaveCampaignPresetRequest, UpdateCampaignDraftRequest } from '../shared/campaign-drafts.js';
+  ExternalPlanInput, SaveCampaignPresetRequest, UpdateCampaignDraftRequest } from '../shared/campaign-drafts.js';
 
 type Recipe = ReturnType<typeof classifierRecipe>;
 interface DraftRecord {
@@ -104,7 +106,7 @@ export function validateCriteriaPatch(value: unknown): CampaignCriteriaPatch {
     output.source_priority = [...value.source_priority];
   }
   if ('queries' in value) {
-    if (!Array.isArray(value.queries) || !value.queries.length || value.queries.length > 240) throw Error('DRAFT_CRITERIA_INVALID');
+    if (!Array.isArray(value.queries) || !value.queries.length || value.queries.length > MAX_SEARCH_QUERIES) throw Error('DRAFT_CRITERIA_INVALID');
     output.queries = value.queries.map(query => {
       if (!object(query) || !exactKeys(query, ['text', 'family', 'platforms']) || typeof query.family !== 'string' || !queryFamilies.includes(query.family)
         || !Array.isArray(query.platforms) || !query.platforms.length || query.platforms.length > 2 || query.platforms.some(p => p !== 'threads' && p !== 'facebook')
@@ -475,5 +477,203 @@ export function applyPreset(input: { directory: string } & ApplyCampaignPresetRe
   const receipt: CampaignDraftCost = { capturedAt: at, model: 'NOT_SELECTED', budgetUsd: config.budgetUsd, measuredUsd: 0,
     unknownUpperUsd: 0, reservedUsd: 0, remainingUsd: config.budgetUsd, billableAttempts: 0, cacheHits: 0, basis: 'TOKEN_USAGE_AT_SNAPSHOT_LIST_PRICE_NOT_INVOICE' };
   atomic(join(paths(location).opportunity, 'draft-cost.json'), receipt);
+  return view(record, save(location, record), receipt);
+}
+
+export interface NormalizedExternalPlan {
+  queries: Array<{ text: string; family: 'REQUEST' | 'EXPERIENCE' | 'COMPARISON' | 'PROBLEM' | 'USE_CASE' | 'BROAD'; platforms: ('facebook' | 'threads')[] }>;
+  keywords: string[];
+  prompt?: string;
+  brandContext?: string;
+  topic?: string;
+  audience: string[];
+  needs: string[];
+  participation_intents: string[];
+  research_intents: string[];
+  inclusions: string[];
+  exclusions: string[];
+  required_geographies: string[];
+  preferred_geographies: string[];
+  assumptions: string[];
+  ranking?: LeadRankingPreferences;
+  platforms?: ('facebook' | 'threads')[];
+  autoStart: boolean;
+  sourceClient?: string;
+}
+
+export function normalizeExternalPlanInput(value: unknown): NormalizedExternalPlan {
+  if (!object(value)) throw Error('EXTERNAL_PLAN_INVALID');
+  const rawQueries = value.queries;
+  if (!Array.isArray(rawQueries) || !rawQueries.length || rawQueries.length > MAX_SEARCH_QUERIES) throw Error('EXTERNAL_PLAN_QUERIES_INVALID');
+  const seen = new Set<string>();
+  const queries: NormalizedExternalPlan['queries'] = [];
+  for (const item of rawQueries) {
+    let rawText: unknown;
+    let family: NormalizedExternalPlan['queries'][number]['family'] = 'BROAD';
+    let platforms: ('facebook' | 'threads')[] = ['threads', 'facebook'];
+    if (typeof item === 'string') {
+      rawText = item;
+    } else if (object(item)) {
+      rawText = item.text;
+      if (item.family !== undefined) {
+        if (typeof item.family !== 'string' || !queryFamilies.includes(item.family)) throw Error('EXTERNAL_PLAN_QUERIES_INVALID');
+        family = item.family as NormalizedExternalPlan['queries'][number]['family'];
+      }
+      if (item.platforms !== undefined) {
+        if (!Array.isArray(item.platforms) || !item.platforms.length || item.platforms.length > 2
+          || item.platforms.some(p => p !== 'facebook' && p !== 'threads')) throw Error('EXTERNAL_PLAN_QUERIES_INVALID');
+        platforms = [...new Set(item.platforms as ('facebook' | 'threads')[])];
+      }
+    } else throw Error('EXTERNAL_PLAN_QUERIES_INVALID');
+    if (typeof rawText !== 'string') throw Error('EXTERNAL_PLAN_QUERIES_INVALID');
+    const clean = rawText.normalize('NFC').replace(/\s+/gu, ' ').trim();
+    if (!clean || clean.length > 200 || /[\x00-\x1f\x7f]/u.test(clean)) continue;
+    const key = clean.toLocaleLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    queries.push({ text: clean, family, platforms });
+  }
+  if (!queries.length) throw Error('EXTERNAL_PLAN_QUERIES_INVALID');
+
+  const optText = (field: unknown, max: number): string | undefined => {
+    if (field === undefined || field === null) return undefined;
+    if (typeof field !== 'string' || field.length > max || /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/u.test(field)) throw Error('EXTERNAL_PLAN_INVALID');
+    const clean = field.normalize('NFC').trim();
+    return clean || undefined;
+  };
+  const optList = (field: unknown, max = 20): string[] => {
+    if (field === undefined || field === null) return [];
+    if (!Array.isArray(field)) throw Error('EXTERNAL_PLAN_INVALID');
+    const out: string[] = [];
+    for (const entry of field) {
+      if (typeof entry !== 'string' || /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/u.test(entry)) throw Error('EXTERNAL_PLAN_INVALID');
+      const clean = entry.normalize('NFC').trim().slice(0, 600);
+      if (clean && !out.includes(clean)) out.push(clean);
+      if (out.length >= max) break;
+    }
+    return out;
+  };
+
+  let platforms: ('facebook' | 'threads')[] | undefined;
+  if (value.platforms !== undefined) {
+    if (!Array.isArray(value.platforms) || !value.platforms.length || value.platforms.length > 2
+      || value.platforms.some(p => p !== 'facebook' && p !== 'threads')) throw Error('EXTERNAL_PLAN_INVALID');
+    platforms = [...new Set(value.platforms as ('facebook' | 'threads')[])];
+  }
+  if (value.autoStart !== undefined && typeof value.autoStart !== 'boolean') throw Error('EXTERNAL_PLAN_INVALID');
+  const ranking = value.ranking !== undefined ? validateLeadRankingPreferences(value.ranking) : undefined;
+  const prompt = optText(value.prompt, 10000);
+  const brandContext = optText(value.brandContext, 10000);
+  const topic = optText(value.topic, 300);
+  const sourceClient = optText(value.sourceClient, 80);
+
+  return {
+    queries,
+    keywords: queries.map(q => q.text),
+    ...(prompt ? { prompt } : {}),
+    ...(brandContext !== undefined ? { brandContext } : {}),
+    ...(topic ? { topic } : {}),
+    audience: optList(value.audience),
+    needs: optList(value.needs),
+    participation_intents: optList(value.participation_intents),
+    research_intents: optList(value.research_intents),
+    inclusions: optList(value.inclusions),
+    exclusions: optList(value.exclusions),
+    required_geographies: optList(value.required_geographies),
+    preferred_geographies: optList(value.preferred_geographies),
+    assumptions: optList(value.assumptions),
+    ...(ranking ? { ranking } : {}),
+    ...(platforms ? { platforms } : {}),
+    autoStart: value.autoStart === true,
+    ...(sourceClient ? { sourceClient } : {}),
+  };
+}
+
+/** Creates a READY campaign draft authored by an external Desktop AI with zero Gemini planner calls. */
+export function prepareExternalDraft(input: {
+  directory: string;
+  config: OpportunityConfig;
+  plan: NormalizedExternalPlan;
+}): CampaignDraftView {
+  const config = parseOpportunityConfig(input.config);
+  if (!config.enabled) throw Error('DRAFT_OPPORTUNITY_REQUIRED');
+  if (config.filterMode === 'OFF') throw Error('OFF_MODEL_CALL_FORBIDDEN');
+  const location = allocated(input.directory, config);
+  const at = now();
+  const plan = input.plan;
+  const topic = plan.topic ?? config.prompt.slice(0, 300);
+  const inclusions = plan.inclusions.length ? plan.inclusions : [config.prompt.slice(0, 600)];
+  const assumptions = plan.assumptions.length
+    ? plan.assumptions
+    : [`Kế hoạch và bộ tiêu chí do AI Desktop (${plan.sourceClient ?? 'external-ai'}) biên soạn trực tiếp.`];
+
+  let campaign = campaignFromModel(
+    {
+      campaign_id: location.runId,
+      prompt: config.prompt,
+      brand_context: config.brandContext || null,
+      suitable_target: config.totalTarget,
+      desired_platform_weights: { threads: config.threadsShare ?? 0.5, facebook: 1 - (config.threadsShare ?? 0.5) },
+      raw_cap: config.rawCap,
+      model_usd: config.budgetUsd,
+      required_geographies: plan.required_geographies,
+      preferred_geographies: plan.preferred_geographies,
+      ...(config.languageScope === 'VIETNAMESE' ? { languages: ['vi'] } : {}),
+    },
+    {
+      topic,
+      audience: plan.audience,
+      needs: plan.needs,
+      participation_intents: plan.participation_intents,
+      research_intents: plan.research_intents,
+      inclusions,
+      exclusions: plan.exclusions,
+      assumptions,
+      queries: plan.queries.map(q => ({ text: q.text, family: q.family })),
+    },
+    at,
+    true,
+  );
+  // Preserve per-query platform choices when supplied by Desktop AI.
+  const platformByText = new Map(plan.queries.map(q => [q.text.toLocaleLowerCase(), q.platforms]));
+  campaign = {
+    ...campaign,
+    queries: campaign.queries.map(q => ({ ...q, platforms: platformByText.get(q.text.toLocaleLowerCase()) ?? q.platforms })),
+  };
+  campaign = withFilterPolicy(campaign, config.filterMode);
+  const { version: _v, created_at: _c, ...base } = campaign;
+  campaign.version = campaignVersion(base);
+  validateCampaign(campaign, config);
+
+  const recipe = classifierRecipe(campaign.filter_version);
+  const record: DraftRecord = {
+    schemaVersion: 1,
+    runId: location.runId,
+    config,
+    campaign,
+    recipe,
+    recipeHash: contentHash(recipe),
+    source: { kind: 'EXTERNAL_AI', sourceCampaignVersion: campaign.version },
+    createdAt: at,
+    updatedAt: at,
+    userOverrides: [],
+  };
+  const receipt: CampaignDraftCost = {
+    capturedAt: at,
+    model: 'EXTERNAL_AI',
+    budgetUsd: config.budgetUsd,
+    measuredUsd: 0,
+    unknownUpperUsd: 0,
+    reservedUsd: 0,
+    remainingUsd: config.budgetUsd,
+    billableAttempts: 0,
+    cacheHits: 0,
+    basis: 'TOKEN_USAGE_AT_SNAPSHOT_LIST_PRICE_NOT_INVOICE',
+  };
+  const files = paths(location);
+  atomic(join(files.opportunity, 'draft-cost.json'), receipt);
+  if (plan.ranking) {
+    atomic(join(files.opportunity, 'lead-ranking-preferences.json'), { schemaVersion: 1, ...plan.ranking });
+  }
   return view(record, save(location, record), receipt);
 }

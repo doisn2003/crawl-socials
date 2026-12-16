@@ -22,7 +22,7 @@ export function parseOpportunityConfig(value: unknown): OpportunityConfig {
       !Number.isSafeInteger(v.rawCap) || Number(v.rawCap) < Number(v.totalTarget) || Number(v.rawCap) > MAX_RAW_POSTS ||
       (!modern && v.threadsShare !== 0.7 && v.threadsShare !== 0.8) ||
       typeof v.budgetUsd !== 'number' || !Number.isFinite(v.budgetUsd) || (off ? v.budgetUsd !== 0 : v.budgetUsd <= 0) || v.budgetUsd > 30 ||
-      (v.enabled && !off && !v.prompt.trim())) throw Error('CONFIG_INVALID');
+      (!modern && v.enabled && !v.prompt.trim())) throw Error('CONFIG_INVALID');
   return { enabled: v.enabled, prompt: v.prompt.normalize('NFC').trim(), brandContext: v.brandContext.normalize('NFC').trim(),
     totalTarget: Number(v.totalTarget), ...(modern ? { filterMode: v.filterMode as NonNullable<OpportunityConfig['filterMode']> } : { threadsShare: v.threadsShare as 0.7 | 0.8 }), rawCap: Number(v.rawCap), budgetUsd: v.budgetUsd,
     commentsEnabled: v.commentsEnabled,

@@ -4,6 +4,7 @@ import fs, { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFi
 import { basename, dirname, join, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
 import { atomicJson, createUserConfigStore, parseUserConfig } from '../src/infrastructure/config/user-config.js';
+import { MAX_SEARCH_QUERIES } from '../src/shared/collection-limits.js';
 
 function temporary(work: (directory: string) => void): void {
   const directory = mkdtempSync(join(tmpdir(), 'csd-user-config-'));
@@ -55,7 +56,7 @@ test('configuration rejects malformed values and unsupported targets before touc
     { keywords: [], minimumPosts: 10, trial: true }, { keywords: [''], minimumPosts: 10 },
     { keywords: ['   '], minimumPosts: 10 }, { keywords: ['line\nbreak'], minimumPosts: 10 },
     { keywords: [17], minimumPosts: 10 }, { keywords: ['x'.repeat(201)], minimumPosts: 10 },
-    { keywords: Array.from({ length: 241 }, (_, index) => String(index)), minimumPosts: 10 },
+    { keywords: Array.from({ length: MAX_SEARCH_QUERIES + 1 }, (_, index) => String(index)), minimumPosts: 10 },
   ];
   for (const value of invalid) assert.throws(() => store.save(value), /CONFIG_INVALID/);
   assert.deepEqual(store.read(), original);
