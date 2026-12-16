@@ -21,7 +21,7 @@ async function timed(work,ms,code){let timer;try{return await Promise.race([work
 const bounded=(n,min,max)=>Number.isSafeInteger(n)&&n>=min&&n<=max;
 const validIsoDate=v=>typeof v==='string'&&v.trim().length>0&&Number.isFinite(Date.parse(v));
 export async function runThreadsCollector({config,host,profileId,onProgress=()=>{},shouldStop=()=>false,resume=false,recoverStalled=true,onRecords=null,admitRecords=null,onQueryEnd=null,beforeNextPage=null,collectionLimitReason=null,continueQuerySlice=null}){
- if(!/^[a-z0-9][a-z0-9-]{2,80}$/.test(config.runId)||!Array.isArray(config.queries)||!config.queries.length||config.queries.length>240||config.queries.some(q=>typeof q!=='string'||!q.trim()||q.length>200)||!bounded(config.maxScrollsPerQuery,0,200)||!bounded(config.maxMinutes,1,1440)||!bounded(config.targetTotal,1,50000)||!bounded(config.settleMs,2000,15000)||(config.maxReplayPages!==undefined&&!bounded(config.maxReplayPages,1,2000))||(config.warmPageLimit!==undefined&&!bounded(config.warmPageLimit,1,200))||(config.publishedAfter!==undefined&&!validIsoDate(config.publishedAfter))||(config.publishedBefore!==undefined&&!validIsoDate(config.publishedBefore))||(config.publishedAfter!==undefined&&config.publishedBefore!==undefined&&Date.parse(config.publishedAfter)>Date.parse(config.publishedBefore)))throw Error('CONFIG_INVALID');
+ if(!/^[a-z0-9][a-z0-9-]{2,80}$/.test(config.runId)||!Array.isArray(config.queries)||!config.queries.length||config.queries.length>1000||config.queries.some(q=>typeof q!=='string'||!q.trim()||q.length>200)||!bounded(config.maxScrollsPerQuery,0,200)||!bounded(config.maxMinutes,1,1440)||!bounded(config.targetTotal,1,1000000)||!bounded(config.settleMs,2000,15000)||(config.maxReplayPages!==undefined&&!bounded(config.maxReplayPages,1,2000))||(config.warmPageLimit!==undefined&&!bounded(config.warmPageLimit,1,200))||(config.publishedAfter!==undefined&&!validIsoDate(config.publishedAfter))||(config.publishedBefore!==undefined&&!validIsoDate(config.publishedBefore))||(config.publishedAfter!==undefined&&config.publishedBefore!==undefined&&Date.parse(config.publishedAfter)>Date.parse(config.publishedBefore)))throw Error('CONFIG_INVALID');
  const timeWindow=config.publishedAfter||config.publishedBefore?{after:config.publishedAfter??null,before:config.publishedBefore??null}:null;
  const directory=resolve(config.output),rel=relative(resolve(process.cwd()),directory);
  if(!isAbsolute(config.output)||(rel!=='..'&&!rel.startsWith('..'+sep)&&!isAbsolute(rel)))throw Error('OUTPUT_MUST_BE_OUTSIDE_WORKSPACE');
@@ -106,6 +106,7 @@ export async function runThreadsCollector({config,host,profileId,onProgress=()=>
    const name=new URLSearchParams(body||'').get('fb_api_req_friendly_name');const operation=name&&/^[A-Za-z0-9_]{1,200}$/.test(name)?name:null;
    requestInfo.set(p.requestId,{id:p.requestId,epoch:requestEpoch,operation});while(requestInfo.size>500)requestInfo.delete(requestInfo.keys().next().value);
    if(operation)operations.set(operation,(operations.get(operation)||0)+1);
+   if(operation&&!operation.includes('Search'))observer?.ignoreRequest?.(p.requestId);
    if(operation?.includes('Search')&&requestEpoch===epoch)diagnostics.add('search_requests');
    if(operation?.includes('Search'))event({event:'SEARCH_REQUEST',operation,job_index:jobIndex,scroll_index:scrollIndex});
   })();pending.set(p.requestId,task);void task.finally(()=>pending.delete(p.requestId)).catch(()=>{stopReason='REQUEST_CAPTURE_FAILED';});
@@ -133,10 +134,10 @@ export async function runThreadsCollector({config,host,profileId,onProgress=()=>
  async function drain(finish=false){
   if(['RENDERER_OOM','RENDERER_CRASHED'].includes(stopReason)||wc.isDestroyed())return;
   // A page barrier waits for received bodies/persistence, not global network idle.
-  // At a handoff, freeze NEW request admission and finish the finite admitted set.
+  // At a handoff, freeze NEW request admission and wait boundedly for admitted Search traffic.
   if(finish){captureAdmission=false;observer?.pauseRequests?.();}
   let quiet=0;
-  for(let n=0;n<(finish?350:120);n++){
+  for(let n=0;n<120;n++){
    const state=observer?.snapshot();
    const busy=reads||pending.size||(finish?(state?.pendingRequests??0):0)||(state?.queuedResults??0)||(state?.activeReads??0);
    quiet=busy?0:quiet+1;if(quiet>=2)return;
@@ -175,7 +176,7 @@ export async function runThreadsCollector({config,host,profileId,onProgress=()=>
   stopReason??=frontier?.stopReason()??'QUERY_BUDGET_COMPLETE';
  }catch(e){if(!['RENDERER_OOM','RENDERER_CRASHED'].includes(stopReason))stopReason=e.message;}
  finally{
-  if(!['RENDERER_OOM','RENDERER_CRASHED'].includes(stopReason)&&!wc.isDestroyed()){try{await drain(true);}catch{stopReason='CAPTURE_DRAIN_TIMEOUT';}}active=null;closing=true;manager.stopAll();if(!wc.isDestroyed()){wc.debugger.removeListener('message',onRequest);if(onRendererGone)wc.removeListener?.('render-process-gone',onRendererGone);}let sessionFlush='OK';
+  if(!['RENDERER_OOM','RENDERER_CRASHED','CAPTURE_DRAIN_TIMEOUT','USER_STOP','RAW_BUDGET_REACHED','RAW_PLATFORM_SOFT_CAP_REACHED','WEEKLY_CREDITS_EXHAUSTED','MODEL_PAUSED'].includes(stopReason)&&!wc.isDestroyed()){try{await drain(true);}catch{stopReason='CAPTURE_DRAIN_TIMEOUT';}}active=null;closing=true;manager.stopAll();if(!wc.isDestroyed()){wc.debugger.removeListener('message',onRequest);if(onRendererGone)wc.removeListener?.('render-process-gone',onRendererGone);}let sessionFlush='OK';
   try{await timed(Promise.allSettled([...readers,...pending.values()]),12000,'CAPTURE_DRAIN_TIMEOUT');await timed(host.close(profile.id),60000,'SESSION_FLUSH_TIMEOUT');profileClosed=true;}catch{sessionFlush='FAILED';}
   const receipt={run_id:config.runId,stop_reason:stopReason,new_this_run:store.records().filter(r=>r.first_observation.run_id===config.runId).length,new_this_invocation:store.count-initial,elapsed_ms:Date.now()-Date.parse(manifest.started_at),session_flush:sessionFlush,summary:store.export(),operations:Object.fromEntries(operations),diagnostics:queryDiagnostics,checkpoint,content_review:'NOT_REQUESTED'};
   writeFileSync(join(runDirectory,'receipt.json'),JSON.stringify(receipt,null,2),{flush:true});event({event:'STOP',...receipt});

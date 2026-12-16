@@ -30,12 +30,18 @@ export function createWindowScheduler(options: {
   const warmupMs = options.warmupMs ?? 15_000;
   const rampIntervalMs = options.rampIntervalMs ?? 8_000;
   if (!Number.isFinite(maxIdleWaitMs) || maxIdleWaitMs < 1) throw Error('RESOURCE_WAIT_LIMIT_INVALID');
-  let limit = 2, lastSample = -Infinity, lastRamp = now(), nextStart = 0, lastPlatform = '', lastOwner = '', sequence = 0;
+  let limit = 2, lastSample = -Infinity, lastRamp = now(), nextStart = 0, lastPlatform = '', sequence = 0;
   let pressureSince: number | null = null, memoryWaitSince: number | null = null, backoffUntil: number | null = null;
   let learnedWindowBytes = 0;
   let metrics = sample(), timer: ReturnType<typeof setTimeout> | undefined;
   type LeaseEntry = { owner: string; admittedAt: number; baselineFree: number; allowance: number };
   const active = new Map<number, LeaseEntry>();
+  const ownerLastAdmitted = new Map<string, number>();
+  const activeForOwner = (owner: string): number => {
+    let count = 0;
+    for (const lease of active.values()) if (lease.owner === owner) count++;
+    return count;
+  };
   type Waiter = { platform: string; owner: string; all: boolean; background: boolean; stopped: () => boolean; resolve: (lease: { release(): void; shouldYield(): boolean }) => void; reject: (e: Error) => void };
   const queue: Waiter[] = [];
 
@@ -109,14 +115,39 @@ export function createWindowScheduler(options: {
     }
     while (queue.length) {
       const background = queue.every(waiter => waiter.background);
-      const otherOwner = queue.findIndex(w => w.background === background && w.owner !== lastOwner);
-      const otherPlatform = queue.findIndex(w => w.background === background && w.platform !== lastPlatform);
-      const index = otherOwner >= 0 ? otherOwner : otherPlatform >= 0 ? otherPlatform : queue.findIndex(w => w.background === background);
+      // Fair per-owner scheduling: preserve FIFO order within each owner while selecting
+      // the owner with fewest active windows, then longest wait since last admission (LRU),
+      // breaking ties by alternating platforms. Prevents starvation with 3+ profiles.
+      const seenOwners = new Set<string>();
+      let index = -1;
+      let bestActive = Infinity;
+      let bestSeq = Infinity;
+      let bestSamePlatform = 1;
+      for (let i = 0; i < queue.length; i++) {
+        const candidate = queue[i]!;
+        if (candidate.background !== background || seenOwners.has(candidate.owner)) continue;
+        seenOwners.add(candidate.owner);
+        const ownerActive = activeForOwner(candidate.owner);
+        const ownerSeq = ownerLastAdmitted.get(candidate.owner) ?? 0;
+        const samePlatform = candidate.platform === lastPlatform ? 1 : 0;
+        if (
+          ownerActive < bestActive ||
+          (ownerActive === bestActive && ownerSeq < bestSeq) ||
+          (ownerActive === bestActive && ownerSeq === bestSeq && samePlatform < bestSamePlatform)
+        ) {
+          index = i;
+          bestActive = ownerActive;
+          bestSeq = ownerSeq;
+          bestSamePlatform = samePlatform;
+        }
+      }
+      if (index < 0) break;
       const w = queue[index]!;
       if (active.size >= capacity(w.all) || now() < nextStart) break;
       queue.splice(index, 1); const id = ++sequence;
       active.set(id, { owner: w.owner, admittedAt: now(), baselineFree: metrics.freeBytes, allowance: effectiveParallelAllowance() });
-      lastPlatform = w.platform; lastOwner = w.owner;
+      ownerLastAdmitted.set(w.owner, id);
+      lastPlatform = w.platform;
       nextStart = now() + (options.staggerMs ?? 1_500);
       let released = false;
       w.resolve({ release() { if (!released) { released = true; active.delete(id); drain(); } },

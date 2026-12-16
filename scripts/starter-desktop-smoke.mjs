@@ -100,7 +100,7 @@ if (!process.versions.electron) {
         await until("!document.getElementById('managed-starter').hidden");
         const initial = await run('window.csd.getState()');
         assert.equal(initial.managed,true);
-        assert.equal(initial.version,process.env.FINDLINK_STARTER_VERSION || '0.5.1');
+        assert.equal(initial.version,process.env.FINDLINK_STARTER_VERSION || '0.5.2');
         assert.equal(app.getName(),productName);
         assert.equal(app.getPath('userData'),dataRoot);
         assert.equal((await run('window.csd.managed.status()')).preview === true,!unsigned);

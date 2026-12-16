@@ -55,7 +55,7 @@ test('configuration rejects malformed values and unsupported targets before touc
     { keywords: [], minimumPosts: 10, trial: true }, { keywords: [''], minimumPosts: 10 },
     { keywords: ['   '], minimumPosts: 10 }, { keywords: ['line\nbreak'], minimumPosts: 10 },
     { keywords: [17], minimumPosts: 10 }, { keywords: ['x'.repeat(201)], minimumPosts: 10 },
-    { keywords: Array.from({ length: 241 }, (_, index) => String(index)), minimumPosts: 10 },
+    { keywords: Array.from({ length: 1001 }, (_, index) => String(index)), minimumPosts: 10 },
   ];
   for (const value of invalid) assert.throws(() => store.save(value), /CONFIG_INVALID/);
   assert.deepEqual(store.read(), original);

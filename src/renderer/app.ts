@@ -513,6 +513,8 @@ const reasonLabels: Record<string, string> = {
   REPLAY_BUDGET_REACHED: 'Đã tìm hết các bài mới ở vị trí hiện tại. Bài đã tìm được vẫn được giữ.',
   QUERIES_COMPLETE: 'Đã tìm hết tất cả từ khóa.',
   RAW_BUDGET_REACHED: 'Đã tìm đủ lượng bài tối đa của lượt này.',
+  RAW_PLATFORM_SOFT_CAP_REACHED: 'Đã tạm nhường lượt cho nguồn còn lại để cân bằng bài viết.',
+  WEEKLY_CREDITS_EXHAUSTED: 'Hết credits! Bạn đã dùng hết credits trong tuần này',
   STORAGE_RUN_BYTES_REACHED: 'Ổ đĩa tạm đầy cho lượt này. Các bài đã tìm được vẫn được lưu an toàn.',
   STORAGE_DISK_RESERVE_REACHED: 'Ổ đĩa máy tính đang sắp hết chỗ trống. Bạn dọn bớt bộ nhớ rồi bấm Tiếp tục nhé.',
   STORAGE_BACKLOG_BYTES_REACHED: 'Đang chờ lọc bớt bài đã tìm được trước khi tìm tiếp.',
@@ -706,6 +708,13 @@ const updatePostList = bindLivePostList(element('opportunity-cards'), element<HT
 
 function createOpportunityCard(result: OpportunityPreview) {
   const card = document.createElement('article'); card.className = 'opportunity-card'; card.tabIndex = 0;
+  if (result.classification === 'SUITABLE' && result.leadTier && result.leadTierLabel) {
+    const tierBadge = document.createElement('span');
+    tierBadge.className = 'lead-tier-badge';
+    tierBadge.dataset.tier = result.leadTier;
+    tierBadge.textContent = result.leadTierLabel;
+    card.append(tierBadge);
+  }
   const meta = document.createElement('small'); meta.textContent = [platformNames[result.platform], ...(result.opportunityTypes ?? []).map(t => opportunityNames[t] ?? t),
     reviewedRejectionLabels[result.reasonCode ?? ''], result.publishedAt ? 'Đăng ' + new Date(result.publishedAt).toLocaleDateString('vi-VN') : '', coverageLabels[result.coverage]].filter(Boolean).join(' · ');
   const text = document.createElement('p'); text.className = 'opportunity-post-text'; text.textContent = result.text;

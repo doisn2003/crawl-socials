@@ -34,6 +34,10 @@ export interface OpportunityPreview {
   text: string; link: string; reason: string; evidence: string[]; observedAt: string; coverage: string;
   reasonCode?: string;
   opportunityTypes?: string[]; publishedAt?: string | null;
+  leadTier?: import('./lead-ranking.js').LeadTier;
+  leadTierLabel?: string;
+  leadScore?: number;
+  topicRelation?: string;
   conditions?: { label: string; status: 'PASS' | 'FAIL' | 'UNKNOWN'; evidence: string[] }[];
 }
 export interface OpportunityProgress {

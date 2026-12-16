@@ -22,8 +22,9 @@ const arg=name=>{const i=process.argv.indexOf(name);return i<0?null:process.argv
 const bounded=(n,min,max)=>Number.isSafeInteger(n)&&n>=min&&n<=max;
 const validIsoDate=v=>typeof v==='string'&&v.trim().length>0&&Number.isFinite(Date.parse(v));
 async function timed(work,ms,code){let timer;try{return await Promise.race([work,new Promise((_,reject)=>{timer=setTimeout(()=>reject(new Error(code)),ms);})]);}finally{clearTimeout(timer);}}
+const IGNORED_FB_OPERATION = /Subscription|Presence|Heartbeat|Notification|Badge|Falco|Logging|Polaris|CometNotifications|CometChat|Messenger|WebBloks/i;
 export async function runFacebookCollector({config,host,profileId,onProgress=()=>{},shouldStop=()=>false,resume=false,recoverStalled=true,onRecords=null,admitRecords=null,onQueryEnd=null,beforeNextPage=null,collectionLimitReason=null,continueQuerySlice=null}){
- if(!/^[a-z0-9][a-z0-9-]{2,80}$/.test(config.runId)||!Array.isArray(config.queries)||!config.queries.length||config.queries.length>240||config.queries.some(q=>typeof q!=='string'||!q.trim()||q.length>200)||!bounded(config.maxScrollsPerQuery,0,50)||!bounded(config.maxMinutes,1,1440)||!bounded(config.targetNewRecords,1,config.includeContextCandidates===true?50000:5000)||!bounded(config.settleMs,2000,15000)||(config.maxReplayPages!==undefined&&!bounded(config.maxReplayPages,1,2000))||(config.warmPageLimit!==undefined&&!bounded(config.warmPageLimit,1,200))||(config.publishedAfter!==undefined&&!validIsoDate(config.publishedAfter))||(config.publishedBefore!==undefined&&!validIsoDate(config.publishedBefore))||(config.publishedAfter!==undefined&&config.publishedBefore!==undefined&&Date.parse(config.publishedAfter)>Date.parse(config.publishedBefore)))throw new Error('CONFIG_INVALID');
+ if(!/^[a-z0-9][a-z0-9-]{2,80}$/.test(config.runId)||!Array.isArray(config.queries)||!config.queries.length||config.queries.length>1000||config.queries.some(q=>typeof q!=='string'||!q.trim()||q.length>200)||!bounded(config.maxScrollsPerQuery,0,50)||!bounded(config.maxMinutes,1,1440)||!bounded(config.targetNewRecords,1,config.includeContextCandidates===true?1000000:100000)||!bounded(config.settleMs,2000,15000)||(config.maxReplayPages!==undefined&&!bounded(config.maxReplayPages,1,2000))||(config.warmPageLimit!==undefined&&!bounded(config.warmPageLimit,1,200))||(config.publishedAfter!==undefined&&!validIsoDate(config.publishedAfter))||(config.publishedBefore!==undefined&&!validIsoDate(config.publishedBefore))||(config.publishedAfter!==undefined&&config.publishedBefore!==undefined&&Date.parse(config.publishedAfter)>Date.parse(config.publishedBefore)))throw new Error('CONFIG_INVALID');
  const timeWindow=config.publishedAfter||config.publishedBefore?{after:config.publishedAfter??null,before:config.publishedBefore??null}:null;
  const directory=resolve(config.output),rel=relative(resolve(process.cwd()),directory);
  if(!isAbsolute(config.output)||(rel!=='..'&&!rel.startsWith('..'+sep)&&!isAbsolute(rel)))throw new Error('OUTPUT_MUST_BE_OUTSIDE_WORKSPACE');
@@ -113,6 +114,7 @@ export async function runFacebookCollector({config,host,profileId,onProgress=()=
    requestInfo.set(p.requestId,{id:p.requestId,query,queryIndex,operation:safeName});
    while(requestInfo.size>500)requestInfo.delete(requestInfo.keys().next().value);
    if(safeName)operations.set(safeName,(operations.get(safeName)||0)+1);
+   if(safeName&&IGNORED_FB_OPERATION.test(safeName))observer?.ignoreRequest?.(p.requestId);
    if(safeName?.includes('Search')&&query===activeQuery)diagnostics.add('search_requests');
    event({event:'REQUEST',request_id:p.requestId,operation:safeName,has_body:!!body,body_bytes:body?.length??0,query_index:queryIndex});
   })().catch(()=>{stopReason='REQUEST_OBSERVER_FAILED';});pending.set(p.requestId,task);void task.finally(()=>pending.delete(p.requestId));
@@ -149,10 +151,10 @@ export async function runFacebookCollector({config,host,profileId,onProgress=()=
  async function drain(finish=false){
   if(['RENDERER_OOM','RENDERER_CRASHED'].includes(stopReason)||wc.isDestroyed())return;
   // Normal pages need a persistence barrier, not an idle social feed.
-  // Handoff freezes only NEW requests; all previously admitted bodies still drain.
+  // Handoff freezes only NEW requests; wait boundedly for admitted Search traffic.
   if(finish){captureAdmission=false;observer?.pauseRequests?.();}
   let quiet=0;
-  for(let n=0;n<(finish?350:120);n++){
+  for(let n=0;n<120;n++){
    const state=observer?.snapshot();
    const busy=activeReads||pending.size||(finish?(state?.pendingRequests??0):0)||(state?.queuedResults??0)||(state?.activeReads??0);
    quiet=busy?0:quiet+1;if(quiet>=2)return;
@@ -200,7 +202,7 @@ export async function runFacebookCollector({config,host,profileId,onProgress=()=
   stopReason??=frontier?.stopReason()??'QUERY_BUDGET_COMPLETE';
  }catch(e){if(!['RENDERER_OOM','RENDERER_CRASHED'].includes(stopReason))stopReason=e.message;}
  finally{
-  if(!['RENDERER_OOM','RENDERER_CRASHED'].includes(stopReason)&&!wc.isDestroyed()){try{await drain(true);}catch{stopReason='CAPTURE_DRAIN_TIMEOUT';}}activeQuery=null;
+  if(!['RENDERER_OOM','RENDERER_CRASHED','CAPTURE_DRAIN_TIMEOUT','USER_STOP','RAW_BUDGET_REACHED','RAW_PLATFORM_SOFT_CAP_REACHED','WEEKLY_CREDITS_EXHAUSTED','MODEL_PAUSED'].includes(stopReason)&&!wc.isDestroyed()){try{await drain(true);}catch{stopReason='CAPTURE_DRAIN_TIMEOUT';}}activeQuery=null;
   let sessionFlush='OK';try{await close();}catch(e){sessionFlush=e.message;}
   const summary=store.export();
   const receipt={run_id:config.runId,stop_reason:stopReason,new_this_run:newThisRun,elapsed_ms:Date.now()-Date.parse(manifest.started_at),invocation_ms:Date.now()-started,session_flush:sessionFlush,summary,operations:Object.fromEntries(operations),diagnostics:queryDiagnostics,checkpoint,platform_permission:'UNKNOWN',benchmark_pass:false};

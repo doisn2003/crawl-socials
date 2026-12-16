@@ -142,7 +142,7 @@ test('Facebook supports a 50000 raw envelope and a 5000 unfiltered target with f
       assert.equal(s.closed, 1);
     } finally { s.clean(); }
   }
-  for (const [target, intent] of [[5001, false], [5001, 'true'], [50001, true]]) {
+  for (const [target, intent] of [[100001, false], [100001, 'true'], [1000001, true]]) {
     const s = setup('facebook');
     try {
       s.config.targetNewRecords = target; s.config.includeContextCandidates = intent;

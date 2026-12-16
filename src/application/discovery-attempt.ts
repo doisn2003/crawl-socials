@@ -84,7 +84,7 @@ export function prepareDiscoveryAttempt(input: DiscoveryAttemptInput): PreparedD
   const nextId = base.slice(0, 80 - suffix.length) + suffix;
   const recordPath = join(output, 'runs', nextId, 'discovery-attempt.json');
   if (existsSync(recordPath) || existsSync(join(output, 'runs', nextId, 'manifest.json'))) throw Error('DISCOVERY_ATTEMPT_ID_COLLISION');
-  const attemptTarget = input.platform === 'facebook' ? Math.min(remaining, config.includeContextCandidates === true ? 50000 : 5000) : target;
+  const attemptTarget = input.platform === 'facebook' ? Math.min(remaining, config.includeContextCandidates === true ? 1_000_000 : 100_000) : target;
   const nextConfig: Record<string, unknown> = { ...config, runId: nextId, ...(input.platform === 'facebook' ? { targetNewRecords: attemptTarget } : {}) };
   const attempt: DiscoveryAttemptRecord = {
     schema_version: '1.0.0', platform: input.platform, run_id: nextId, previous_run_id: runId,

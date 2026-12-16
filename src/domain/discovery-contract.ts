@@ -1,4 +1,5 @@
 import { contentHash } from './conversation.js';
+import { scoreCafeDiscoveryQuery } from './cafe-domain-profile.js';
 import type { IntentInput, IntentSource } from '../shared/semantic-intent.js';
 import type { RequestFacet, DiscoveryQuery, DiscoveryPlan } from '../shared/discovery-plan.js';
 import { MAX_SEARCH_QUERIES } from '../shared/collection-limits.js';
@@ -10,9 +11,14 @@ export const MAX_DISCOVERY_QUERIES = MAX_SEARCH_QUERIES;
 /** Search effort follows the output target; this never changes who qualifies. */
 export function discoveryPortfolioBudget(target = 1000) {
   const acceptedTarget = Number.isFinite(target) && target > 0 ? Math.floor(target) : 1000;
-  return { accepted_target: acceptedTarget, preferred_queries: acceptedTarget >= 3000 ? 192 : acceptedTarget >= 1000 ? 96 : 64,
-    initial_wave_size: 48, reserve_wave_size: 24, maximum_queries: MAX_DISCOVERY_QUERIES,
-    minimum_useful_queries: acceptedTarget >= 1000 ? 48 : 32 };
+  return {
+    accepted_target: acceptedTarget,
+    preferred_queries: acceptedTarget >= 3000 ? 240 : acceptedTarget >= 1000 ? 200 : 150,
+    initial_wave_size: 96,
+    reserve_wave_size: 32,
+    maximum_queries: MAX_DISCOVERY_QUERIES,
+    minimum_useful_queries: acceptedTarget >= 1000 ? 120 : 96,
+  };
 }
 export const DISCOVERY_FAMILIES = [
   ['TOPIC', 'Chủ đề nền', 'BROAD'], ['PROVIDER_SEARCH', 'Tìm nơi hoặc người cung cấp', 'REQUEST'],
@@ -80,12 +86,20 @@ export function queryRoleReversal(text: string, input: IntentInput): boolean {
   return operator.test(text.trim()) && !explicitProviders.test(current);
 }
 
-/** Cover each family/facet first, then interleave the remaining portfolio in bounded waves. */
+/** Cover each family/facet first in cafe-intent priority order, then interleave remaining waves. */
 export function discoveryWaves(queries: Omit<DiscoveryQuery, 'wave' | 'query_id'>[]): DiscoveryQuery[] {
   if (!queries.length || queries.length > MAX_DISCOVERY_QUERIES) throw Error('DISCOVERY_QUERY_LIMIT');
+  const ranked = queries
+    .map((q, index) => ({
+      q,
+      index,
+      priority: scoreCafeDiscoveryQuery({ text: q.text, familyId: q.family_id }),
+    }))
+    .sort((a, b) => b.priority - a.priority || a.index - b.index)
+    .map(entry => entry.q);
   const seenFamilies = new Set<string>(), seenFacets = new Set<string>();
   const first: typeof queries = [], remaining: typeof queries = [];
-  for (const q of queries) {
+  for (const q of ranked) {
     if (!seenFamilies.has(q.family_id) || q.facet_ids.some(id => !seenFacets.has(id))) {
       first.push(q); seenFamilies.add(q.family_id); q.facet_ids.forEach(id => seenFacets.add(id));
     } else remaining.push(q);
@@ -94,7 +108,7 @@ export function discoveryWaves(queries: Omit<DiscoveryQuery, 'wave' | 'query_id'
   first.push(...remaining.splice(0, Math.max(0, initialSize - first.length)));
   return [...first, ...remaining].map((q, index) => ({ ...q,
     query_id: 'query-' + contentHash({ text: q.text.normalize('NFC').toLowerCase(), family: q.family_id, facets: q.facet_ids }).slice(0, 16),
-    wave: index < first.length ? 0 : 1 + Math.floor((index - first.length) / 24) }));
+    wave: index < first.length ? 0 : 1 + Math.floor((index - first.length) / 32) }));
 }
 
 export function validateDiscoveryPlan(plan: DiscoveryPlan): void {

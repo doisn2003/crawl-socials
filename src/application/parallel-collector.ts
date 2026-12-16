@@ -103,7 +103,7 @@ export async function runParallelCollectors(input: CollectorInput,
       }, workerId);
       status.reason = receipt.stop_reason;
       status.state = completed.has(receipt.stop_reason) ? 'COMPLETED' : 'STOPPED';
-      if (!completed.has(receipt.stop_reason) && receipt.stop_reason !== 'TARGET_REACHED') stoppedReason ??= receipt.stop_reason;
+      if (!completed.has(receipt.stop_reason) && receipt.stop_reason !== 'TARGET_REACHED' && receipt.stop_reason !== 'RESOURCE_YIELD') stoppedReason ??= receipt.stop_reason;
       if (receipt.session_flush && receipt.session_flush !== 'OK') { status.state = 'FAILED'; stoppedReason = 'SESSION_SAVE_FAILED'; }
       return receipt;
     } catch (error) {

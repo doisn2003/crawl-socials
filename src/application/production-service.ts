@@ -29,6 +29,7 @@ import type { RetainedImportState } from './retained-data-service.js';
 import type { CoverageExpansionRequest } from './coverage-queries.js';
 import { presentSavedAssessmentExport, restoreAssessmentProgress } from './saved-assessment-progress.js';
 import { discardCompletedRunWork } from '../infrastructure/projects/compact-project.js';
+import { distributeProfileQueries, validateQueryDistributionPreferences, type QueryDistributionPreferences } from '../domain/query-distribution.js';
 
 export interface ProductionHost {
   list(): Promise<(BrowserProfile & { open: boolean; persistenceError: string | null })[]>;
@@ -470,25 +471,56 @@ export function createProductionService(input: {
       const commentsEnabled = enabled && !postOnly;
       const keywordCommentsEnabled = enabled && postOnly && !!input.withKeywordCommentWindow;
       if (keywordCommentsEnabled) pipeline!.startKeywordComments();
-      // Start every selected source before awaiting completion. A source failure must
-      // never release the run lock while another collector is still using its profile.
-      const outcomes = await Promise.allSettled(currentRun.platforms.map(async item => {
+      // Distribute queries across profiles of each platform:
+      // - Facebook (default CORE_SHARED_SHARDED): top 40 highest-ranked core queries run on all FB profiles
+      //   to cover distinct private groups; remaining expansion queries are sharded evenly.
+      // - Threads (default SHARD_ALL): public search, sharded evenly without duplicating queries.
+      let distributionPrefs: QueryDistributionPreferences | null = null;
+      const distFile = join(currentRun.outputDirectory, 'opportunity', 'query-distribution.json');
+      if (existsSync(distFile)) {
+        try {
+          const raw = JSON.parse(readFileSync(distFile, 'utf8')) as Record<string, unknown>;
+          const { schemaVersion: _sv, ...rest } = raw;
+          distributionPrefs = validateQueryDistributionPreferences(rest);
+        } catch { distributionPrefs = null; }
+      }
+      const distributedQueries = new Map<string, string[]>();
+      const remainingByPlatform = new Map<Platform, number>();
+      for (const platform of ['facebook', 'threads'] as const) {
+        const items = currentRun.platforms.filter(p => p.platform === platform);
+        if (!items.length) continue;
+        remainingByPlatform.set(platform, items.length);
+        const rawQueries = pipeline ? pipeline.queries(platform) : [...currentRun.keywords];
+        const baseQueries = pipeline
+          ? [...rawQueries].sort((a, b) => (pipeline!.queryPriority(platform, b) - pipeline!.queryPriority(platform, a)))
+          : rawQueries;
+        const profileIds = items.map(p => p.profileId || `${p.platform}-default`);
+        const assigned = distributeProfileQueries({ platform, queries: baseQueries, profileIds, preferences: distributionPrefs });
+        for (const [profileKey, list] of assigned) distributedQueries.set(`${platform}:${profileKey}`, list);
+      }
+      const notifyPlatformProfileDone = (platform: Platform) => {
+        const next = (remainingByPlatform.get(platform) ?? 1) - 1;
+        remainingByPlatform.set(platform, next);
+        if (next <= 0) pipeline?.markPlatformDiscoveryDone?.(platform);
+      };
+      const runAccount = async (item: RunState['platforms'][number], accountResume: boolean) => {
         try {
           if (shouldStop()) throw Error(input.access?.reason() ?? 'USER_STOP');
           // Resume the saved AI backlog without reopening search windows when
           // discovery has already reached its global raw/accepted target.
-          const existingLimit = resume ? pipeline?.discoveryStopReason(item.platform) : null;
+          const existingLimit = accountResume ? pipeline?.discoveryStopReason(item.platform) : null;
           if (existingLimit) {
             item.count = accountRows(item).length; item.state = 'STOPPED'; item.reason = existingLimit; saveRun(); return;
           }
           item.state = 'RUNNING'; delete item.resources; saveRun();
           const output = accountDirectory(currentRun, item);
-          const queries = pipeline ? pipeline.queries(item.platform) : [...currentRun.keywords];
+          const profileKey = `${item.platform}:${item.profileId || `${item.platform}-default`}`;
+          const queries = distributedQueries.get(profileKey) ?? (pipeline ? pipeline.queries(item.platform) : [...currentRun.keywords]);
           // Each source may use the remaining global discovery allowance. Output mix is enforced
           // by qualified conversation counts, never by an assumed source-specific raw yield.
           const rawTarget = pipeline ? pipeline.runtimeLimits?.effective_raw_cap ?? pipeline.campaign.budget.raw_cap : currentRun.minimumPosts;
           const configFile = join(output, 'config.json');
-          let config: Record<string, unknown> = resume && existsSync(configFile) ? JSON.parse(readFileSync(configFile, 'utf8')) as Record<string, unknown> :
+          let config: Record<string, unknown> = accountResume && existsSync(configFile) ? JSON.parse(readFileSync(configFile, 'utf8')) as Record<string, unknown> :
             { runId: currentRun.collectionLayout === 'PROFILE_QUERY_V2'
                 ? 'crawl-' + createHash('sha256').update(currentRun.id + ':' + item.platform + ':' + item.profileId).digest('hex').slice(0, 24)
                 : currentRun.id + '-' + item.platform, output, queries,
@@ -498,8 +530,8 @@ export function createProductionService(input: {
             ...(pipeline ? { includeContextCandidates: true } : {}),
             ...(timeWindow ? { publishedAfter: timeWindow.after, publishedBefore: timeWindow.before } : {}),
             ...(item.platform === 'facebook' ? { targetNewRecords: rawTarget } : { targetTotal: rawTarget, modes: timeWindow ? ['recent', 'top'] : ['top', 'recent'], ...(pipeline ? { interleaveModes: true } : {}) }) };
-          let collectorResume = resume;
-          if (pipeline && resume) {
+          let collectorResume = accountResume;
+          if (pipeline && accountResume) {
             const attempt = prepareDiscoveryAttempt({ config, platform: item.platform, cumulativeRawCount: accountRows(item).length,
               allocationTotal: item.platform === 'threads' ? Number(config.targetTotal) : rawTarget });
             if (attempt.kind === 'ALLOCATION_COMPLETE') { item.count = accountRows(item).length; item.state = 'STOPPED'; item.reason = 'RAW_BUDGET_REACHED'; saveRun(); return; }
@@ -529,13 +561,13 @@ export function createProductionService(input: {
               if (Date.now() - lastSaved > 1500) { saveRun(); lastSaved = Date.now(); }
             } });
           item.count = accountRows(item).length; item.reason = receipt.stop_reason;
-          const regular = ['TARGET_REACHED', 'INTENT_TARGET_REACHED', 'RAW_BUDGET_REACHED', 'MODEL_PAUSED', 'QUERY_BUDGET_COMPLETE', 'REPLAY_BUDGET_REACHED', 'SOURCE_EXHAUSTED', 'NO_PROGRESS', 'USER_STOP', 'RUN_DEADLINE', 'WINDOW_CLOSED', 'RESOURCE_MEMORY_WAIT'];
+          const regular = ['TARGET_REACHED', 'INTENT_TARGET_REACHED', 'RAW_BUDGET_REACHED', 'RAW_PLATFORM_SOFT_CAP_REACHED', 'WEEKLY_CREDITS_EXHAUSTED', 'MODEL_PAUSED', 'QUERY_BUDGET_COMPLETE', 'REPLAY_BUDGET_REACHED', 'SOURCE_EXHAUSTED', 'NO_PROGRESS', 'USER_STOP', 'RUN_DEADLINE', 'WINDOW_CLOSED', 'RESOURCE_MEMORY_WAIT', 'RESOURCE_YIELD'];
           item.state = !regular.includes(item.reason) && !storageStopped(item.reason) ? 'FAILED' : !pipeline && !storageStopped(item.reason) && item.count >= currentRun.minimumPosts ? 'COMPLETED' : 'STOPPED';
           if (receipt.session_flush && receipt.session_flush !== 'OK') { item.state = 'FAILED'; item.reason = 'SESSION_SAVE_FAILED'; }
           if (item.profileId && /ACCOUNT_BARRIER|LOGIN_REQUIRED/.test(item.reason)) blockedProfiles.add(item.profileId);
         } catch (error) {
           item.reason = code(error);
-          item.state = ['USER_STOP', 'RUN_DEADLINE', 'WINDOW_CLOSED'].includes(item.reason) || storageStopped(item.reason) ? 'STOPPED' : 'FAILED';
+          item.state = ['USER_STOP', 'RUN_DEADLINE', 'WINDOW_CLOSED', 'WEEKLY_CREDITS_EXHAUSTED', 'RAW_PLATFORM_SOFT_CAP_REACHED'].includes(item.reason) || storageStopped(item.reason) ? 'STOPPED' : 'FAILED';
           if (item.profileId && /ACCOUNT_BARRIER|LOGIN_REQUIRED/.test(item.reason)) blockedProfiles.add(item.profileId);
         }
         // Read only this finished source; the other source may still be writing.
@@ -546,8 +578,25 @@ export function createProductionService(input: {
           query: String(row.query || ''), link: String(row.observed_post_url || row.post_url || ''), previouslyCollected: row.previouslyCollected === true,
         });
         saveRun();
+      };
+      // Start every selected source before awaiting completion. A source failure must
+      // never release the run lock while another collector is still using its profile.
+      const outcomes = await Promise.allSettled(currentRun.platforms.map(async item => {
+        try { await runAccount(item, resume); }
+        finally { notifyPlatformProfileDone(item.platform); }
       }));
       await ingestion;
+      // Elastic overflow: if one platform paused early at its soft raw cap while the other
+      // platform finished without exhausting global rawCap or reaching the suitable target,
+      // resume the soft-capped account(s) to consume the remaining allowance (e.g., Threads for cafe).
+      if (pipeline && !shouldStop() && !pipeline.targetReached()) {
+        const overflow = currentRun.platforms.filter(item =>
+          item.reason === 'RAW_PLATFORM_SOFT_CAP_REACHED' && pipeline!.discoveryStopReason(item.platform) === null);
+        if (overflow.length) {
+          await Promise.allSettled(overflow.map(item => runAccount(item, true)));
+          await ingestion;
+        }
+      }
       for (const [index, outcome] of outcomes.entries()) {
         if (outcome.status === 'rejected') {
           const item = currentRun.platforms[index]!;

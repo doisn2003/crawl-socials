@@ -34,6 +34,9 @@ import { postOnlyEvidenceView } from '../domain/post-only-evidence.js';
 import { createCoverageExpansion, initialDiscoveryQueries, type CoverageExpansionRequest } from './coverage-queries.js';
 import { recoverPostAssessmentJobs } from './post-assessment-recovery.js';
 import { opportunityCounts } from '../infrastructure/storage/conversation-assessment.js';
+import { compareLeadRanks, rankDecisionAttributes, validateLeadRankingPreferences, type LeadRankingPreferences } from '../domain/lead-ranking.js';
+import { createLocalPrefilter, emptyLocalPrefilterStats, validateLocalPrefilterConfig, type LocalPrefilterStats } from '../domain/local-prefilter.js';
+import { buildCafeLocalPrefilterConfig, scoreCafeDiscoveryQuery } from '../domain/cafe-domain-profile.js';
 
 export interface ConversationCollectInput {
   window: WebContents; platform: Platform; root: { id: string; url: string }; runId: string;
@@ -73,12 +76,16 @@ export interface OpportunityPipelineInput {
   projectDirectory?: string;
   compactProjectIndex?: boolean;
   excludedRootKeys?: string[];
+  /** Soft cap share (0.1..1.0, default 0.65) per platform while 2+ platforms are actively collecting. */
+  platformSoftRawShare?: number;
+  /** Stop discovery immediately when AI halts (default true for managed Starter runs). */
+  stopDiscoveryOnModelHalt?: boolean;
 }
 type Row = Record<string, unknown>;
 const safeCode = (error: unknown) => error instanceof Error && /^[A-Z][A-Z0-9_]{1,100}$/.test(error.message) ? error.message : 'PIPELINE_FAILED';
 const emptyCounts = (): OpportunityCounts => ({ raw: 0, comments: 0, suitable: 0, notYet: 0, unrelated: 0, pending: 0, failed: 0 });
 const nullableText = (v: unknown): string | null => typeof v === 'string' && v ? v : null;
-const fatalModelCode = (code: string) => code === 'GEMINI_API_KEY_MISSING' || /^(?:TRIAL_|ENTITLEMENT_|RUN_LEASE_|SUBSCRIPTION_REQUIRED|AUTH_REQUIRED|MODEL_(?:BUDGET|GLOBAL_BUDGET|SPEND|CALL_LIMIT|NOT_AUTHORIZED|AUTHENTICATION|BILLING|PERMISSION|NOT_AVAILABLE|ACCOUNT_KEY_REQUIRED|KEY|QUOTA|DAILY_QUOTA|REQUEST_INVALID|USAGE_UNKNOWN))/.test(code);
+const fatalModelCode = (code: string) => code === 'GEMINI_API_KEY_MISSING' || /^(?:WEEKLY_CREDITS_|TRIAL_|ENTITLEMENT_|RUN_LEASE_|SUBSCRIPTION_REQUIRED|AUTH_REQUIRED|MODEL_(?:BUDGET|GLOBAL_BUDGET|SPEND|CALL_LIMIT|NOT_AUTHORIZED|AUTHENTICATION|BILLING|PERMISSION|NOT_AVAILABLE|ACCOUNT_KEY_REQUIRED|KEY|QUOTA|DAILY_QUOTA|REQUEST_INVALID|USAGE_UNKNOWN))/.test(code);
 const retryableModelCode = (code: string) => /^MODEL_(?:HTTP_(?:429|5\d\d)|NETWORK_USAGE_UNKNOWN|ATTEMPTS_EXHAUSTED)/.test(code);
 function goalConditions(decision:ConversationDecisionInput) {
   const conditions:NonNullable<OpportunityProgress['preview'][number]['conditions']> = decision.goal_assessment?.checks.map(check=>({
@@ -149,6 +156,45 @@ export async function createOpportunityPipeline(input: OpportunityPipelineInput)
   } else atomicJson(recipeFile, { recipe, recipe_sha256: recipeHash, recorded_at: new Date().toISOString(), backfilled_on_resume: campaignExisted });
   const rankingPin = pinRankingRecipe({ directory, campaign: baselineCampaign, campaignExisted });
   const rankingOptions = rankingPin.recipe.source_priority === null ? {} : { source_priority: rankingPin.recipe.source_priority };
+  const leadRankingFile = join(directory, 'lead-ranking-preferences.json');
+  let leadRankingPreferences: LeadRankingPreferences | null = null;
+  if (existsSync(leadRankingFile)) {
+    try {
+      const raw = JSON.parse(readFileSync(leadRankingFile, 'utf8')) as Record<string, unknown>;
+      const { schemaVersion: _sv, ...rest } = raw;
+      leadRankingPreferences = validateLeadRankingPreferences(rest);
+    } catch { leadRankingPreferences = null; }
+  }
+  const localPrefilterFile = join(directory, 'local-prefilter.json');
+  let localPrefilter = createLocalPrefilter(buildCafeLocalPrefilterConfig(baselineCampaign.prompt, baselineCampaign.brand_context, input.config.filterMode));
+  if (existsSync(localPrefilterFile)) {
+    try {
+      const raw = JSON.parse(readFileSync(localPrefilterFile, 'utf8')) as Record<string, unknown>;
+      const { schemaVersion: _sv, ...rest } = raw;
+      localPrefilter = createLocalPrefilter(validateLocalPrefilterConfig(rest));
+    } catch { /* keep default cafe prefilter */ }
+  }
+  const localPrefilterStats: LocalPrefilterStats = emptyLocalPrefilterStats();
+  const queryPrioritiesFile = join(directory, 'query-priorities.json');
+  const initialQueryPriorities = new Map<string, number>();
+  for (const q of baselineCampaign.queries) {
+    const score = scoreCafeDiscoveryQuery({ text: q.text, familyId: q.family_id, family: q.family });
+    initialQueryPriorities.set(q.text, score);
+    initialQueryPriorities.set(q.text.toLocaleLowerCase(), score);
+  }
+  if (existsSync(queryPrioritiesFile)) {
+    try {
+      const raw = JSON.parse(readFileSync(queryPrioritiesFile, 'utf8')) as { priorities?: Record<string, unknown> };
+      if (raw?.priorities && typeof raw.priorities === 'object') {
+        for (const [k, v] of Object.entries(raw.priorities)) {
+          if (typeof v === 'number' && Number.isFinite(v) && v >= 1 && v <= 100) {
+            initialQueryPriorities.set(k, v);
+            initialQueryPriorities.set(k.toLocaleLowerCase(), v);
+          }
+        }
+      }
+    } catch { /* fallback to cafe-ranked priorities */ }
+  }
   const storagePolicy = pinStoragePolicy({ directory, campaignSha256: contentHash(baselineCampaign), existingRun: campaignExisted,
     ...(input.storageLimits ? { limits: input.storageLimits } : {}) });
   if (!campaignExisted) atomicJson(campaignFile, baselineCampaign);
@@ -217,6 +263,23 @@ export async function createOpportunityPipeline(input: OpportunityPipelineInput)
   let storageStopReason: string | null = null, storageUsage: StorageUsage | null = null, storageWork: Promise<void> | null = null;
   const activeEnrich = new Set<string>();
   const enrichmentBlocked = new Set<Platform>();
+  const activeDiscoveryPlatforms = new Set<Platform>(input.platforms);
+  const platformSoftRawShare = typeof input.platformSoftRawShare === 'number' && Number.isFinite(input.platformSoftRawShare) && input.platformSoftRawShare >= 0.1 && input.platformSoftRawShare <= 1
+    ? input.platformSoftRawShare : 0.65;
+  const claimOrder: Platform[] = [...new Set(input.platforms)];
+  let claimCursor = 0;
+  async function claimBalancedClassify(workerId: string): Promise<ConversationJob | null> {
+    if (claimOrder.length <= 1) {
+      return store.claim(workerId, { types: ['CLASSIFY'], context, lease_ms: 600000 });
+    }
+    const start = claimCursor++ % claimOrder.length;
+    for (let offset = 0; offset < claimOrder.length; offset++) {
+      const platform = claimOrder[(start + offset) % claimOrder.length]!;
+      const job = await store.claim(workerId, { types: ['CLASSIFY'], context, platform, lease_ms: 600000 });
+      if (job) return job;
+    }
+    return null;
+  }
   let progress: OpportunityProgress = { campaignId: campaign.campaign_id, totalTarget: campaign.suitable_target,
     ...(rebuild ? { filterMode: input.config.filterMode!, resultPolicy: 'GLOBAL_FIRST_QUALIFIED' as const } : {}),
     evaluationPolicy: campaign.filter_version === GOAL_FILTER_VERSION ? 'GOAL_EVIDENCE' : 'LEGACY',
@@ -239,10 +302,12 @@ export async function createOpportunityPipeline(input: OpportunityPipelineInput)
         for (const { snapshot, decision } of results) {
           const target = [snapshot.post, ...snapshot.comments].find(e => e?.entity_id === (decision.action_target?.entity_id ?? decision.goal_assessment?.candidate_entity_id)) ?? snapshot.post;
           if (excludedRoots.has(snapshot.platform + ':' + snapshot.root_post_id)) continue;
+          const leadRank = classification === 'SUITABLE' ? rankDecisionAttributes(decision.attributes, leadRankingPreferences) : null;
           preview.push({ platform: snapshot.platform, rootId: snapshot.root_post_id,
           classification, text: (target?.text ?? '').slice(0, 900), link: target?.permalink ?? snapshot.post?.permalink ?? '',
           reason: String(decision.attributes?.need_summary ?? decision.reason_code), reasonCode: decision.reason_code,
           opportunityTypes: String(decision.attributes?.opportunity_types ?? '').split(',').filter(Boolean), publishedAt: snapshot.post?.published_at ?? null,
+          ...(leadRank ? { leadTier: leadRank.tier, leadTierLabel: leadRank.tierLabel, leadScore: leadRank.score, topicRelation: leadRank.topicRelation } : {}),
           ...(decision.goal_assessment ? { conditions: goalConditions(decision) } : {}),
           evidence: snapshot.spans.filter(s => decision.evidence_ids.includes(s.id)).map(s => s.text.slice(0, 600)),
           previouslyCollected: previouslyCollected(snapshot), assessmentReused: decision.attributes?.project_assessment_reused === true,
@@ -330,7 +395,7 @@ export async function createOpportunityPipeline(input: OpportunityPipelineInput)
         }
         const jobs: ConversationJob[] = [], snapshots: ConversationSnapshot[] = [];
         for (let i = 0; i < 8; i++) {
-          const job = await store.claim('classifier-' + workerIndex, { types: ['CLASSIFY'], context, lease_ms: 600000 }); if (!job) break;
+          const job = await claimBalancedClassify('classifier-' + workerIndex); if (!job) break;
           const snapshot = await store.getSnapshot(String(job.payload.snapshot_id));
           const latest = snapshot && await store.snapshot(snapshot.platform, snapshot.root_post_id);
           if (!snapshot || !latest || latest.id !== snapshot.id) { await store.complete(job.id, job.lease_token!); continue; }
@@ -496,9 +561,22 @@ export async function createOpportunityPipeline(input: OpportunityPipelineInput)
       priority: 30, max_attempts: 2 });
   }
   async function ingestRows(platform: Platform, rows: Row[], provenance: Row) {
+    let acceptedAny = false;
     for (const row of rows) {
       const id = nullableText(row.post_id), isReply = row.entity_type === 'COMMENT' || row.is_reply === true;
       if (!commentsEnabled && isReply) continue;
+      const postText = typeof row.text === 'string' ? row.text : '';
+      if (!isReply && localPrefilter.active) {
+        const verdict = localPrefilter.evaluate(platform, postText);
+        if (!verdict.keep) {
+          localPrefilterStats.droppedTotal++;
+          localPrefilterStats.droppedByPlatform[platform]++;
+          const key = verdict.matchedTerm ? `${verdict.reason}:${verdict.matchedTerm}` : verdict.reason;
+          localPrefilterStats.byReason[key] = (localPrefilterStats.byReason[key] ?? 0) + 1;
+          continue;
+        }
+      }
+      acceptedAny = true;
       const rootId = isReply ? nullableText(row.root_post_id) : id;
       const observedAt = nullableText(row.collected_at) ?? nullableText(provenance.observed_at) ?? new Date().toISOString();
       const existing = rootId ? await store.snapshot(platform, rootId) : null;
@@ -507,7 +585,7 @@ export async function createOpportunityPipeline(input: OpportunityPipelineInput)
       const source = ['PROFILE', 'GROUP', 'PAGE'].includes(String(row.source_type)) ? row.source_type as SourceKind : 'UNKNOWN';
       const url = nullableText(row.observed_post_url) ?? nullableText(row.post_url);
       const observation: ConversationObservation = { platform, entity_type: !rootId ? 'CANDIDATE' : isReply ? 'COMMENT' : 'POST',
-        entity_id: id, root_post_id: rootId, parent_id: nullableText(row.parent_id), text: typeof row.text === 'string' ? row.text : '',
+        entity_id: id, root_post_id: rootId, parent_id: nullableText(row.parent_id), text: postText,
         observed_at: observedAt, ...(row.published_at !== undefined ? { published_at: nullableText(row.published_at) } : {}), ...(url ? { permalink: url } : {}),
         ...(nullableText(row.author_name) ?? nullableText(row.author_username) ? { author: { name: nullableText(row.author_name) ?? nullableText(row.author_username) } } : {}),
         ...(source !== 'UNKNOWN' || row.source_name !== undefined || row.source_url !== undefined ? { source: { kind: source,
@@ -527,7 +605,7 @@ export async function createOpportunityPipeline(input: OpportunityPipelineInput)
           priority: !observation.text.trim() ? 80 : advertised === null ? 5 : 20, max_attempts: 2 });
       }
     }
-    schedule(); await publish();
+    if (acceptedAny) { schedule(); await publish(); }
   }
   async function enrich(platform: Platform, window: WebContents, externalStop: () => boolean, limit = 3, types: ConversationJobType[] = ['ENRICH_CONVERSATION', 'ROOT_RESOLVE', 'REVISIT'], preferredQuery?: string) {
     if (retained || stopped || closed || storageStopReason || !commentsEnabled || enrichmentBlocked.has(platform)) return;
@@ -714,10 +792,26 @@ export async function createOpportunityPipeline(input: OpportunityPipelineInput)
     if (stopped) return 'USER_STOP';
     if (enrichmentBlocked.has(platform)) return 'ACCOUNT_BARRIER';
     if (storageStopReason) return storageStopReason;
-    if (modelHalted && !rebuild) return 'MODEL_PAUSED';
+    const stopForModel = modelHalted && (
+      !rebuild
+      || input.stopDiscoveryOnModelHalt === true
+      || /^(?:WEEKLY_CREDITS_|TRIAL_EXHAUSTED|SUBSCRIPTION_REQUIRED|ENTITLEMENT_REVOKED|MODEL_BUDGET_EXHAUSTED|MODEL_BILLING)/.test(modelPauseReason ?? '')
+    );
+    if (stopForModel) {
+      return modelPauseReason === 'WEEKLY_CREDITS_EXHAUSTED' ? 'WEEKLY_CREDITS_EXHAUSTED' : 'MODEL_PAUSED';
+    }
     if (progress.counts.raw >= runtimeLimits.effective_raw_cap) return 'RAW_BUDGET_REACHED';
     if (targetReached() || progress.byPlatform[platform].suitable >= platformTargets[platform]) return 'INTENT_TARGET_REACHED';
+    if (rebuild && activeDiscoveryPlatforms.size >= 2 && activeDiscoveryPlatforms.has(platform) && platformSoftRawShare < 1) {
+      const targetBound = Math.max(1200, campaign.suitable_target * 4);
+      const capBound = Math.max(1, Math.ceil(runtimeLimits.effective_raw_cap * platformSoftRawShare));
+      const softCap = Math.min(capBound, targetBound);
+      if (progress.byPlatform[platform].raw >= softCap) return 'RAW_PLATFORM_SOFT_CAP_REACHED';
+    }
     return null;
+  }
+  function markPlatformDiscoveryDone(platform: Platform): void {
+    activeDiscoveryPlatforms.delete(platform);
   }
   async function backpressure(): Promise<void> {
     if (retained || stopped || closed || storageStopReason) return;
@@ -755,7 +849,18 @@ export async function createOpportunityPipeline(input: OpportunityPipelineInput)
     }, isWatching: () => watchEnabled || assessmentActive,
     progress: (): OpportunityProgress => structuredClone({ ...progress, modelScheduling: gateway.summary().scheduling }), refreshProgress: publish,
     queries: (platform: Platform) => initialDiscoveryQueries(campaign, platform),
-    queryPriority: (platform: Platform, query: string) => { const score = queryScores.find(s => s.platform === platform && s.query === query); return score ? score.accepted / Math.max(1, score.observed) : 0; },
+    queryPriority: (platform: Platform, query: string) => {
+      const initial = initialQueryPriorities.get(query)
+        ?? initialQueryPriorities.get(query.toLocaleLowerCase())
+        ?? scoreCafeDiscoveryQuery({ text: query });
+      const score = queryScores.find(s => s.platform === platform && s.query === query);
+      if (!score || score.observed < 5) {
+        // Round 1 (before enough real yield observations): run highest-intent cafe queries first.
+        return initial / 1000;
+      }
+      // Round 2+: Bayesian-smoothed acceptance yield with initial priority tie-breaker.
+      return (score.accepted + 0.5) / (score.observed + 5) + initial / 100_000;
+    },
     async expandQueries(request?: CoverageExpansionRequest) {
       if (!rebuild || (off && !campaign.discovery_plan) || stopped || (modelHalted && !campaign.discovery_plan) || targetReached()) return [];
       try {
@@ -772,7 +877,7 @@ export async function createOpportunityPipeline(input: OpportunityPipelineInput)
         return [];
       }
     },
-    targetReached, discoveryStopReason,
+    targetReached, discoveryStopReason, markPlatformDiscoveryDone,
     discoveryShouldStop: (platform: Platform) => discoveryStopReason(platform) !== null,
     backpressure,
     async drain() {
@@ -796,13 +901,20 @@ export async function createOpportunityPipeline(input: OpportunityPipelineInput)
       for (const classification of ['SUITABLE', 'NOT_SUITABLE'] as const) {
         const matches = exported.conversations.filter(result => classification === 'SUITABLE'
           ? result.decision.classification === 'SUITABLE' : result.decision.classification !== null && result.decision.classification !== 'SUITABLE');
-        if (rebuild) matches.sort((a, b) => Date.parse(b.snapshot.observed_at) - Date.parse(a.snapshot.observed_at));
+        if (classification === 'SUITABLE') {
+          matches.sort((a, b) => compareLeadRanks(
+            rankDecisionAttributes(a.decision.attributes, leadRankingPreferences),
+            rankDecisionAttributes(b.decision.attributes, leadRankingPreferences),
+          ) || Date.parse(b.snapshot.observed_at) - Date.parse(a.snapshot.observed_at));
+        } else if (rebuild) matches.sort((a, b) => Date.parse(b.snapshot.observed_at) - Date.parse(a.snapshot.observed_at));
         for (const { snapshot, decision } of matches.slice(0, 20)) {
           const target = [snapshot.post, ...snapshot.comments].find(e => e?.entity_id === (decision.action_target?.entity_id ?? decision.goal_assessment?.candidate_entity_id)) ?? snapshot.post;
           if (excludedRoots.has(snapshot.platform + ':' + snapshot.root_post_id)) continue;
+          const leadRank = classification === 'SUITABLE' ? rankDecisionAttributes(decision.attributes, leadRankingPreferences) : null;
           preview.push({ platform: snapshot.platform, rootId: snapshot.root_post_id, classification, text: (target?.text ?? '').slice(0, 900), link: target?.permalink ?? snapshot.post?.permalink ?? '',
             reason: String(decision.attributes?.need_summary ?? decision.reason_code), reasonCode: decision.reason_code,
           opportunityTypes: String(decision.attributes?.opportunity_types ?? '').split(',').filter(Boolean), publishedAt: snapshot.post?.published_at ?? null, evidence: snapshot.spans.filter(span => decision.evidence_ids.includes(span.id)).map(span => span.text.slice(0, 600)),
+            ...(leadRank ? { leadTier: leadRank.tier, leadTierLabel: leadRank.tierLabel, leadScore: leadRank.score, topicRelation: leadRank.topicRelation } : {}),
             ...(decision.goal_assessment ? { conditions: goalConditions(decision) } : {}),
             previouslyCollected: previouslyCollected(snapshot), assessmentReused: decision.attributes?.project_assessment_reused === true,
           ...(typeof decision.attributes?.project_source_filter_mode === 'string' ? { assessmentSourceMode: decision.attributes.project_source_filter_mode } : {}),
@@ -827,7 +939,10 @@ export async function createOpportunityPipeline(input: OpportunityPipelineInput)
       const resolutionJobs = await store.jobs(undefined, undefined, ['ROOT_RESOLVE']);
       return { campaign, evaluation: activeEvaluation ? { source_context: activeEvaluation.manifest.source_context,
         context, recipe_sha256: activeEvaluation.manifest.recipe_sha256, policy: 'PRIMARY_PLUS_FOCUSED_VERIFIER' } : null,
-        ranking: structuredClone(rankingPin), runtime_limits: runtimeLimits, storage: { policy: structuredClone(storagePolicy), usage: storageUsage ? { ...storageUsage } : null, stop_reason: storageStopReason },
+        ranking: structuredClone(rankingPin),
+        ...(leadRankingPreferences ? { lead_ranking_preferences: structuredClone(leadRankingPreferences) } : {}),
+        ...(localPrefilter.active ? { local_prefilter_stats: structuredClone(localPrefilterStats) } : {}),
+        runtime_limits: runtimeLimits, storage: { policy: structuredClone(storagePolicy), usage: storageUsage ? { ...storageUsage } : null, stop_reason: storageStopReason },
         root_resolution: { attempt_limit: 50, attempts: resolutionJobs.reduce((sum, job) => sum + job.attempts, 0),
         jobs: resolutionJobs.length, succeeded_jobs: resolutionJobs.filter(job => job.state === 'SUCCEEDED').length,
         remaining_jobs: resolutionJobs.filter(job => ['PENDING', 'RETRY', 'PAUSED', 'RUNNING'].includes(job.state)).length },

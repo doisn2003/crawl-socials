@@ -3,6 +3,7 @@ import { join, resolve } from 'node:path';
 import { atomicJson } from '../infrastructure/config/user-config.js';
 import { contentHash } from '../domain/conversation.js';
 import { MAX_DISCOVERY_QUERIES } from '../domain/discovery-contract.js';
+import { rankCafeDiscoveryQueries } from '../domain/cafe-domain-profile.js';
 import type { CampaignPlan } from '../domain/campaign-plan.js';
 import type { ModelGateway } from './ports/model-gateway.js';
 import { ModelGatewayError } from './ports/model-gateway.js';
@@ -14,7 +15,7 @@ export interface CoverageExpansionContext {
   allowModel: boolean; accepted: number; raw: number; pending: number;
   queryYield?: readonly { platform: string; query: string; observed: number; accepted: number }[];
 }
-const MAX_ATTEMPTS = 6, WAVE_SIZE = 48, MAX_CALLS_PER_REQUEST = 2;
+const MAX_ATTEMPTS = 6, WAVE_SIZE = 64, MAX_CALLS_PER_REQUEST = 3;
 const locks = new Map<string, Promise<unknown>>();
 interface Attempt {
   wave: number; state: 'STARTED' | 'COMPLETE' | 'FAILED'; queries: PortfolioQuery[]; buckets?: BucketOutcome[];
@@ -98,10 +99,11 @@ export function createCoverageExpansion(directory: string, campaign: CampaignPla
         const result = await gateway.generateJson(generation);
         attempt.request_hash = result.request_hash; attempt.model = result.model;
         const parsed = parseCoverageWave(result.value, generation, campaign, existing);
-        attempt.queries = parsed.queries; attempt.buckets = parsed.buckets;
+        const rankedQueries = rankCafeDiscoveryQueries(parsed.queries);
+        attempt.queries = rankedQueries; attempt.buckets = parsed.buckets;
         attempt.rejected = parsed.buckets.reduce((n, b) => n + b.rejected, 0);
-        attempt.state = !parsed.queries.length && attempt.rejected ? 'FAILED' : 'COMPLETE';
-        state.queries.push(...parsed.queries.map(q => q.text)); save(state);
+        attempt.state = !rankedQueries.length && attempt.rejected ? 'FAILED' : 'COMPLETE';
+        state.queries.push(...rankedQueries.map(q => q.text)); save(state);
         if (state.coverage.total_queries >= MAX_DISCOVERY_QUERIES) { state.state = 'EXHAUSTED'; state.stop_reason = 'QUERY_LIMIT'; save(state); break; }
         if (parsed.queries.length && (!request?.completeInitial || state.coverage.state === 'COMPLETE')) return missing();
         const unsupported = parsed.buckets.every(b => b.state === 'NOT_APPLICABLE');

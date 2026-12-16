@@ -5,6 +5,7 @@ import { createDiscoveryStore, exportDigest } from '../infrastructure/storage/di
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { basename, dirname, join } from 'node:path';
 import { createProjectWorkspace } from '../infrastructure/projects/workspace.js';
+import { applyCleanWorkspaceUpgradeIfNeeded } from '../infrastructure/projects/clean-upgrade.js';
 import { runtimePaths } from '../infrastructure/config/runtime-paths.js';
 import { createBrowserProfiles } from '../infrastructure/browser/profile-repository.js';
 import { sampleResources, sharedWindows } from '../application/window-scheduler.js';
@@ -91,6 +92,10 @@ async function bootstrap() {
     const environmentFile = process.env.CSD_ENV_FILE || join(process.env.PORTABLE_EXECUTABLE_DIR || (app.isPackaged ? dirname(app.getPath('exe')) : process.cwd()), '.env');
     if (existsSync(environmentFile)) process.loadEnvFile(environmentFile);
   }
+  applyCleanWorkspaceUpgradeIfNeeded({
+    dataDirectory: join(paths.userData, 'data'),
+    enabled: !!commercialRelease && commercialRelease.testOnly !== true && process.env.CSD_SKIP_CLEAN_RESET !== '1',
+  });
   const projects = await createProjectWorkspace({ directory: join(paths.userData, 'data'),
     secretStore: secrets,
     ...(managed ? { backupStore: createHttpBackupStore(managed), localGuestOnly: true }
@@ -135,7 +140,7 @@ async function bootstrap() {
     return createProductionService({ directory: projects.activeDirectory(), version: app.getVersion(), host: browserHost, compactCompletedRuns: true,
     spendingStatus: () => spending.status(), spendingLimits: machineSpendLimits,
     ...(access ? { access, watchAfterDiscovery: false } : {}),
-    createOpportunity: value => createOpportunityPipeline({ ...value, compactProjectIndex: true, classificationWorkers: 2, assessmentCacheDirectory: join(projects.activeDirectory(), 'assessment-cache'), gateway: value.config.filterMode === 'OFF' ? unassessedGateway : gateway({ directory: join(value.directory, 'opportunity'), budgetUsd: value.config.budgetUsd }, false) }),
+    createOpportunity: value => createOpportunityPipeline({ ...value, compactProjectIndex: true, stopDiscoveryOnModelHalt: !!managed, classificationWorkers: 2, assessmentCacheDirectory: join(projects.activeDirectory(), 'assessment-cache'), gateway: value.config.filterMode === 'OFF' ? unassessedGateway : gateway({ directory: join(value.directory, 'opportunity'), budgetUsd: value.config.budgetUsd }, false) }),
     // Retry a failed 2.5 draft with the currently selected model while retaining
     // its original directory and spending history. Historical crawl recipes stay pinned.
     async prepareCampaignDraft(value) {

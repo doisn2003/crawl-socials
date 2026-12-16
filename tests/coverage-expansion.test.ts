@@ -34,12 +34,15 @@ function fixture(): CampaignPlan {
   return plan;
 }
 const context = (): CoverageExpansionContext => ({ allowModel: true, accepted: 293, raw: 470, pending: 35 });
-function response(plan: CampaignPlan, request: JsonModelRequest): Record<string, any> {
+function response(plan: CampaignPlan, request: JsonModelRequest, waveNum = 1): Record<string, any> {
   const input = request.input as { requested_buckets: { id: string; style: string | null; slots: string[] }[];
     slot_registry: { slot_id: string; bucket_id: string; bucket_slot: string }[] };
   const grouped = Object.fromEntries(input.requested_buckets.map(bucket => [bucket.id, {
     branch_ids: ['cafe'], not_applicable_reason: '', queries: Object.fromEntries(bucket.slots.map((slot, index) => {
-      const text = variedCafeQueries[bucket.id]![index]!;
+      const pool = variedCafeQueries[bucket.id]!;
+      const base = pool[index % pool.length]!;
+      const suffix = index >= pool.length || waveNum > 1 ? ` w${waveNum}v${index + 1}` : '';
+      const text = base + suffix;
       const lexical_basis = bucket.style ? { source_expression: ['SYNONYM', 'ABBREVIATION'].includes(bucket.style) ? 'cafe' : 'quán cafe chill',
         search_expression: bucket.style === 'SYNONYM' ? 'cà phê' : bucket.style === 'ABBREVIATION' ? 'cf' : text, relation: bucket.style } : null;
       return [slot, { text, branch_id: 'cafe', family_id: bucket.id === 'TOPIC_SYNONYMS' || bucket.id === 'ABBREVIATIONS' ? 'TOPIC'
@@ -64,33 +67,36 @@ test('actual 13-query plan and 10-query old expansion are incomplete; required s
   const plan = fixture();
   const d = portfolioDiagnostics(plan, [], observedLegacyExpansion);
   assert.equal(d.total_queries, 23); assert.equal(d.state, 'INCOMPLETE'); assert.ok(d.missing.includes('LEXICAL_DIVERSITY'));
-  const request = coverageWaveRequest(plan, [...observedInitialCafeQueries, ...observedLegacyExpansion], [], 48, {}, [], new AbortController().signal);
+  const request = coverageWaveRequest(plan, [...observedInitialCafeQueries, ...observedLegacyExpansion], [], 64, {}, [], new AbortController().signal);
   const wire = geminiWireSchema(request.schema) as { required: string[]; properties: Record<string, any> };
   assert.equal(wire.required.length, 3);
-  assert.equal(wire.properties.queries.required.length, 48);
+  assert.equal(wire.properties.queries.required.length, 64);
   assert.ok(Object.values(wire.properties.queries.properties).every((p: any) => p.type === 'string'));
-  assert.ok(JSON.stringify(wire).length < 4000); assert.ok(!JSON.stringify(wire).includes('anyOf'));
+  assert.ok(JSON.stringify(wire).length < 5000); assert.ok(!JSON.stringify(wire).includes('anyOf'));
   const parsed = parseCoverageWave(response(plan, request), request, plan, observedInitialCafeQueries);
-  assert.equal(parsed.queries.length, 48);
-  const complete = portfolioDiagnostics(plan, [parsed], parsed.queries.map(q => q.text));
-  assert.equal(complete.state, 'COMPLETE'); assert.equal(complete.total_queries, 61); assert.equal(complete.lexical_styles.length, 4);
+  assert.equal(parsed.queries.length, 64);
+  const request2 = coverageWaveRequest(plan, [...observedInitialCafeQueries, ...parsed.queries.map(q => q.text)], [parsed], 64, {}, [], new AbortController().signal);
+  const parsed2 = parseCoverageWave(response(plan, request2, 2), request2, plan, [...observedInitialCafeQueries, ...parsed.queries.map(q => q.text)]);
+  assert.equal(parsed2.queries.length, 64);
+  const complete = portfolioDiagnostics(plan, [parsed, parsed2], [...parsed.queries, ...parsed2.queries].map(q => q.text));
+  assert.equal(complete.state, 'COMPLETE'); assert.equal(complete.total_queries, 141); assert.equal(complete.lexical_styles.length, 4);
 });
 
 test('resume migrates old stopped expansion without resetting attempts, completes breadth once and shares it across accounts', async () => {
   const directory = mkdtempSync(join(tmpdir(), 'csd-expand-waves-')), plan = fixture(); let calls = 0;
   writeFileSync(join(directory, 'coverage-query-expansion.json'), JSON.stringify({ version: 2, fingerprint: contentHash(plan), state: 'EXHAUSTED',
     queries: observedLegacyExpansion, waves: [], attempts: [{ wave: 1, state: 'COMPLETE', queries: [], request_hash: 'old-spent-attempt' }] }));
-  const gateway = model(async request => { calls++; await new Promise(r => setTimeout(r, 5)); return response(plan, request); });
+  const gateway = model(async request => { calls++; await new Promise(r => setTimeout(r, 5)); return response(plan, request, calls); });
   try {
     const a = createCoverageExpansion(directory, plan, gateway, new AbortController().signal, context);
     const b = createCoverageExpansion(directory, plan, gateway, new AbortController().signal, context);
     const knownQueries = [...observedInitialCafeQueries, ...observedLegacyExpansion];
     const both = await Promise.all([a({ knownQueries, completeInitial: true }), b({ knownQueries, completeInitial: true })]);
-    assert.equal(both[0]!.length, 48); assert.deepEqual(both[0], both[1]); assert.equal(calls, 1);
-    assert.equal(read(directory).attempts.length, 2); assert.equal(read(directory).attempts[0].request_hash, 'old-spent-attempt');
+    assert.equal(both[0]!.length, 128); assert.deepEqual(both[0], both[1]); assert.equal(calls, 2);
+    assert.equal(read(directory).attempts.length, 3); assert.equal(read(directory).attempts[0].request_hash, 'old-spent-attempt');
     const resumed = createCoverageExpansion(directory, plan, gateway, new AbortController().signal, context);
-    assert.deepEqual(await resumed({ knownQueries, completeInitial: true }), both[0]); assert.equal(calls, 1);
-    assert.deepEqual(await resumed({ knownQueries: [...knownQueries, ...both[0]!], completeInitial: true }), []); assert.equal(calls, 1);
+    assert.deepEqual(await resumed({ knownQueries, completeInitial: true }), both[0]); assert.equal(calls, 2);
+    assert.deepEqual(await resumed({ knownQueries: [...knownQueries, ...both[0]!], completeInitial: true }), []); assert.equal(calls, 2);
     assert.equal(readCoverageDiagnostics(directory)!.state, 'COMPLETE'); assert.equal(plan.queries.length, 13);
   } finally { rmSync(directory, { recursive: true, force: true }); }
 });
@@ -174,6 +180,6 @@ test('planner effort follows target while literal coverage omits operator instru
   const input: IntentInput = { stage: 'S2', prompt: 'Tìm nhu cầu tìm quán cafe chill; chia sẻ trải nghiệm đi cafe chill; thảo luận về quán cafe chill', context: '', seeds: [], revision: 1, answers: [], edits: [], discovery_target: 5000 };
   assert.deepEqual(originalRequestFacets(input).map(f => f.literal_query), ['tìm quán cafe chill', 'trải nghiệm đi cafe chill', 'quán cafe chill']);
   const effort = modelRequest('B', input, {}).input.SEARCH_EFFORT as ReturnType<typeof discoveryPortfolioBudget>;
-  assert.equal(effort.accepted_target, 5000); assert.equal(effort.preferred_queries, 192);
-  assert.equal(discoveryPortfolioBudget(1000).preferred_queries, 96); assert.equal(BREADTH_BUCKETS.length, 8);
+  assert.equal(effort.accepted_target, 5000); assert.equal(effort.preferred_queries, 240);
+  assert.equal(discoveryPortfolioBudget(1000).preferred_queries, 200); assert.equal(BREADTH_BUCKETS.length, 8);
 });

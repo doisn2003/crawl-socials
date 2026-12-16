@@ -5,7 +5,7 @@ import { copyFile, lstat, mkdir, mkdtemp, readFile, rename, rmdir, unlink } from
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-export const defaultStarterVersion = '0.5.1';
+export const defaultStarterVersion = '0.5.2';
 const metadataName = 'latest.yml';
 const maximumMetadata = 64 * 1024;
 const signingScript = fileURLToPath(new URL('verify-starter-signing.ps1', import.meta.url));

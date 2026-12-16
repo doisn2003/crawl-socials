@@ -7,6 +7,7 @@ import type { JsonModelResult, ModelGateway } from './ports/model-gateway.js';
 import { GOAL_FILTER_VERSION } from '../domain/goal-filter.js';
 import { literalTopicPlan } from './literal-topic-plan.js';
 import { OPPORTUNITY_PLANNER_POLICY, DISCOVERY_FAMILIES, DISCOVERY_VERSION, MAX_DISCOVERY_QUERIES, discoveryWaves } from '../domain/discovery-contract.js';
+import { CAFE_PLANNER_GUIDANCE } from '../domain/cafe-domain-profile.js';
 import { modelRequest as discoveryRequest, validateResult as validateDiscoveryResult } from '../domain/opportunity-keywords.mjs';
 import { MAX_RESULT_TARGET, MAX_RAW_POSTS } from '../shared/collection-limits.js';
 
@@ -15,7 +16,7 @@ import { MAX_RESULT_TARGET, MAX_RAW_POSTS } from '../shared/collection-limits.js
 export const DISCOVERY_WIRE_EVIDENCE = `
 Source boundary: PROMPT and nonempty CONTEXT are literal user data fields in the input JSON, not names for these system instructions. If CONTEXT is null, never cite CONTEXT. Product-policy defaults (market research, participation, advertisement exclusions) are not user quotations: leave unsupported intent fields UNSPECIFIED with evidence [] and a neutral Vietnamese value. Preserve roles and subjects actually requested in PROMPT.
 When CONTEXT describes the business and an area where it seeks customers, record the grounded area in intent.geography. Do not repeat an inferred area preference in constraints or turn the business description into conditions on customer posts. Use constraints for independently stated conditions on the posts to collect.
-intent_revision must equal the input revision exactly, including during validation repair; a formatting retry never increments it. Return all labels, explanations and query text in Vietnamese.`;
+intent_revision must equal the input revision exactly, including during validation repair; a formatting retry never increments it. Return all labels, explanations and query text in Vietnamese.` + CAFE_PLANNER_GUIDANCE;
 
 /** Project a validated intent into the campaign/storage contract. */
 export function semanticCampaign(input: CampaignPlanInput, intent: IntentInput, plan: IntentPlan): CampaignPlan {
