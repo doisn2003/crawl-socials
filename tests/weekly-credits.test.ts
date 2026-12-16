@@ -6,6 +6,7 @@ import { POST_EVIDENCE_VERSION, postEvidenceWireSchema, postEvidenceWireSystem }
 import type { BackendConfig } from '../src/backend/config.js';
 import { entitlement, requireAction, weeklyCycleWindow } from '../src/backend/entitlements.js';
 import { createModelQueue } from '../src/backend/model.js';
+import { encryptCredential } from '../src/backend/model-credentials.js';
 import { createWebBackend } from '../src/backend/web-handler.js';
 import { managedOrigin } from '../src/infrastructure/managed/client.js';
 import { CREDITS_PER_USD, MICROS_PER_CREDIT, TINY_CAFE_OFFER } from '../src/shared/managed.js';
@@ -28,12 +29,12 @@ function testConfig(): BackendConfig {
   };
 }
 
-test('credit constants align 1 USD = 10,000 credits and Tiny Cafe 6-month weekly offer', () => {
+test('credit constants align 1 USD = 10,000 credits and Tiny Cafe 6-month weekly offer (15,000 credits/week)', () => {
   assert.equal(CREDITS_PER_USD, 10_000);
   assert.equal(MICROS_PER_CREDIT, 100_000);
   assert.equal(TINY_CAFE_OFFER.priceVnd, 1_500_000);
   assert.equal(TINY_CAFE_OFFER.months, 6);
-  assert.equal(TINY_CAFE_OFFER.weeklyCredits, 10_000);
+  assert.equal(TINY_CAFE_OFFER.weeklyCredits, 15_000);
 });
 
 test('weeklyCycleWindow computes 7-day boundaries and clamps to subscription end', () => {
@@ -133,9 +134,9 @@ test('weekly non-rollover credits reset after 7 days and lock all modes includin
   assert.deepEqual(ledger, ['weekly:sub-1:0', 'weekly:sub-1:1']);
 });
 
-test('weekly exhausted messages explain full lock including OFF mode', () => {
-  assert.match(managedPauseMessage('WEEKLY_CREDITS_EXHAUSTED')!, /kể cả chế độ không lọc.*xuất dữ liệu đã lưu/);
-  assert.match(managedPauseMessage('WEEKLY_CREDITS_HELD')!, /đang được giữ/);
+test('weekly exhausted messages show exact plain Vietnamese text for Tiny Cafe users', () => {
+  assert.equal(managedPauseMessage('WEEKLY_CREDITS_EXHAUSTED'), 'Hết credits! Bạn đã dùng hết credits trong tuần này');
+  assert.match(managedPauseMessage('WEEKLY_CREDITS_HELD')!, /tính nốt số credits/);
 });
 
 test('managedOrigin accepts Supabase Edge Function path URLs and rejects invalid URLs', () => {
@@ -291,4 +292,79 @@ test('createModelQueue with inlineExecution settles DONE synchronously inside en
   assert.equal(result.cost, '400000');
   assert.equal(grant.held, '0');
   assert.equal(grant.spent, '400000');
+});
+
+test('createModelQueue throws WEEKLY_CREDITS_EXHAUSTED (402) when weekly remaining credits are below operation bound', async () => {
+  const opId = 'b'.repeat(64);
+  const leaseId = '11111111-1111-4111-8111-111111111111';
+  const accountId = '22222222-2222-4222-8222-222222222222';
+  const deviceId = '33333333-3333-4333-8333-333333333333';
+  const now = new Date('2026-12-05T10:00:00.000Z');
+  const expiresAt = new Date('2026-12-05T10:02:00.000Z');
+  const price = { input_per_million: 0.25, output_per_million: 1.5, cached_input_per_million: 0.025, observed_at: '2026-10-30', source: 'fixture' };
+  const tinyGrant = { id: 'grant-1', amount: '1500000000', spent: '1499999900', held: '0', ends_at: new Date('2026-12-12T00:00:00.000Z') };
+
+  const config = testConfig();
+  const encryptedKey = encryptCredential(config, accountId, 'gemini', 'mock-paid-key-1234');
+  const db = {
+    async query(sql: string) {
+      if (sql === 'BEGIN' || sql === 'COMMIT' || sql === 'ROLLBACK') return { rows: [], rowCount: 0 };
+      if (sql.includes('SELECT * FROM findlink_control.accounts')) return { rows: [{ id: accountId, suspended: false, email_verified_at: now, epoch: 0 }], rowCount: 1 };
+      if (sql.includes('SELECT clock_timestamp() AS now')) return { rows: [{ now }], rowCount: 1 };
+      if (sql.includes('FROM findlink_control.leases l')) {
+        return {
+          rows: [{ id: leaseId, account_id: accountId, run_id: 'run-1', device_id: deviceId, scope: 'COLLECT_AI', epoch: 0, ended_at: null, expires_at: expiresAt, route_id: 1, budget: '10000000000', model: 'gemini-3.1-flash-lite', price }],
+          rowCount: 1,
+        };
+      }
+      if (sql.includes('FROM findlink_control.ai_operations WHERE account_id=$1 AND id=$2')) return { rows: [], rowCount: 0 };
+      if (sql.includes("state='UNKNOWN' LIMIT 1")) return { rows: [], rowCount: 0 };
+      if (sql.includes('FROM findlink_control.policy p')) {
+        return {
+          rows: [{ id: true, trial_enabled: false, pause_grants: false, pause_trial: true, pause_ai: false, trial_daily_cost: '5000000000', trial_total_cost: '50000000000', paid_daily_cost: '50000000000', paid_total_cost: '500000000000', route_model: 'gemini-3.1-flash-lite', trial_route_model: 'gemini-3.1-flash-lite' }],
+          rowCount: 1,
+        };
+      }
+      if (sql.includes('FROM findlink_control.subscriptions WHERE account_id=$1\n    AND revoked_at IS NULL')) {
+        return { rows: [{ id: 'sub-1', starts_at: now, ends_at: new Date('2027-06-05T00:00:00.000Z'), weekly_credits: '1500000000', plan_label: TINY_CAFE_OFFER.planLabel }], rowCount: 1 };
+      }
+      if (sql.includes('SELECT 1 FROM findlink_control.subscriptions')) return { rows: [{ '?column?': 1 }], rowCount: 1 };
+      if (sql.includes('INSERT INTO findlink_control.grants')) return { rows: [], rowCount: 0 };
+      if (sql.includes('FROM findlink_control.trial_subjects')) return { rows: [], rowCount: 0 };
+      if (sql.includes('coalesce(sum(amount-spent-held),0)::text AS available')) {
+        return { rows: [{ available: '100', spent: tinyGrant.spent, held: '0' }], rowCount: 1 };
+      }
+      if (sql.includes('FROM findlink_control.ai_operations WHERE (funding=$1')) {
+        return { rows: [{ total: '0', daily: '0', run: '0' }], rowCount: 1 };
+      }
+      if (sql.includes('FROM findlink_control.grants WHERE account_id=$1 AND starts_at<=$2')) {
+        return { rows: [tinyGrant], rowCount: 1 };
+      }
+      if (sql.includes('FROM findlink_control.model_credentials')) {
+        return { rows: [{ encrypted_key: encryptedKey }], rowCount: 1 };
+      }
+      throw Error('UNEXPECTED_MODEL_SQL: ' + sql);
+    },
+    release() {},
+  };
+
+  const pool = { async connect() { return db; }, async query(sql: string) { return db.query(sql); } } as unknown as Pool;
+  const queue = createModelQueue(pool, config, fetch, { inlineExecution: true });
+  await assert.rejects(
+    () => queue.enqueue({ accountId, username: 'tinycafe', deviceId, deviceTag: 'dev-tag', sessionId: 'sess-1' }, {
+      id: opId, leaseId,
+      request: {
+        purpose: POST_EVIDENCE_VERSION,
+        system: postEvidenceWireSystem(false, false),
+        input: {
+          goal: { topic: 'cà phê' },
+          as_of: '2026-12-05T00:00:00.000Z',
+          posts: [{ i: 0, evidence_scope: 'POST_ONLY_V1', published_at: null, spans: [{ e: 0, text: 'Xin gợi ý quán cà phê yên tĩnh.' }] }],
+        },
+        schema: postEvidenceWireSchema([1]),
+        max_output_tokens: 608,
+      },
+    }),
+    { status: 402, code: 'WEEKLY_CREDITS_EXHAUSTED' },
+  );
 });

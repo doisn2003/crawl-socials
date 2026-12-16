@@ -41,14 +41,21 @@ export function validateOpportunityEvidence(value: unknown, snapshot: Conversati
 
 export function opportunityPolicy(mode: FilterMode, v: OpportunityEvidence): { classification: 'SUITABLE' | 'NOT_SUITABLE' | null; reason: string } {
   if (mode === 'OFF') return { classification: null, reason: 'UNASSESSED' };
+  // Consistent (relaxed): keep everything related to the topic — including ads and seeding — only filter out completely unrelated posts.
+  if (mode === 'CONSISTENT') {
+    if (v.topic === 'UNRELATED') return { classification: 'NOT_SUITABLE', reason: 'POST_UNRELATED' };
+    if (v.topic === 'UNKNOWN') return { classification: null, reason: 'POST_EVIDENCE_INCOMPLETE' };
+    return { classification: 'SUITABLE', reason: 'POST_OPPORTUNITY_CONSISTENT' };
+  }
   if (v.promotion === 'YES') return { classification: 'NOT_SUITABLE', reason: 'POST_PROMOTION' };
   if (v.topic === 'UNRELATED') return { classification: 'NOT_SUITABLE', reason: 'POST_UNRELATED' };
   if (v.hard === 'FAIL') return { classification: 'NOT_SUITABLE', reason: 'POST_REQUIRED_CONSTRAINT' };
   if (v.goal_fit === 'NONE' || v.usefulness === 'NONE') return { classification: 'NOT_SUITABLE', reason: 'POST_NO_OPPORTUNITY' };
   if ([v.topic, v.promotion, v.usefulness, v.goal_fit, v.hard].includes('UNKNOWN') || !v.opportunities.length)
     return { classification: null, reason: 'POST_EVIDENCE_INCOMPLETE' };
-  const standard = v.usefulness === 'CONCRETE' || v.opportunities.some(t => ['DIRECT_NEED', 'LATENT_PROBLEM', 'PERSONAL_DESIRE', 'EXPERIENCE', 'DISCUSSION'].includes(t));
-  const accept = mode === 'CONSISTENT' || (mode === 'STANDARD' ? standard : standard && v.goal_fit === 'EXACT' && v.usefulness === 'CONCRETE');
+  // Standard now uses the former Consistent policy (broad grounded opportunities); Quality now uses the former Standard policy.
+  const formerStandard = v.usefulness === 'CONCRETE' || v.opportunities.some(t => ['DIRECT_NEED', 'LATENT_PROBLEM', 'PERSONAL_DESIRE', 'EXPERIENCE', 'DISCUSSION'].includes(t));
+  const accept = mode === 'STANDARD' || formerStandard;
   return { classification: accept ? 'SUITABLE' : 'NOT_SUITABLE', reason: accept ? 'POST_OPPORTUNITY_' + mode : 'POST_BELOW_' + mode };
 }
 

@@ -30,22 +30,22 @@ export function bindProjectManager(api: ProjectsApi, input: {
 
   function friendlyError(error: unknown) {
     const code = error instanceof Error ? error.message : String(error);
-    if (/UNSAVED_CONFIG/.test(code)) return 'Hãy kiểm tra và lưu cấu hình đang sửa trước khi đổi project.';
-    if (/UNSAVED_PLAN/.test(code)) return 'Hãy lưu hoặc hoàn tác tiêu chí đang sửa trước khi đổi project.';
-    if (/BUSY|ACTIVE/.test(code)) return 'Đợi lượt xử lý hoàn tất hoặc dừng lượt thu trước khi đổi project.';
-    if (/PROJECT_BACKUP_CANCELLED|TIMEOUT|ABORT/.test(code)) return 'Thao tác sao lưu nền vừa bị gián đoạn. Hãy thử lại thao tác project.';
-    if (/CONFLICT/.test(code)) return 'Project đã thay đổi trên máy khác. Bản trên máy này được giữ lại để đối chiếu.';
-    if (/EXISTS|TAKEN/.test(code)) return 'Tên đăng nhập đã được sử dụng.';
-    if (/INVALID_CREDENTIALS|AUTH_FAILED|LOGIN_FAILED|PASSWORD/.test(code)) return 'Tên đăng nhập hoặc mật khẩu chưa đúng.';
-    if (/DATABASE.*MISSING|NOT_CONFIGURED|BACKUP_UNAVAILABLE/.test(code)) return 'Chưa cấu hình kết nối sao lưu cho máy này.';
-    if (/DATABASE_UNAVAILABLE/.test(code)) return 'Chưa kết nối được máy chủ sao lưu. Hãy kiểm tra kết nối rồi thử lại.';
-    if (/INVITE_REQUIRED/.test(code)) return 'Nhập mã mời được gửi đến email của bạn.';
-    if (/DEVICE_LIMIT_REACHED|DEVICE_REVOKED/.test(code)) return 'Thiết bị này chưa có quyền truy cập. Liên hệ FindLink để kiểm tra thiết bị đã đăng ký.';
-    if (/AUTH_INPUT_INVALID/.test(code)) return 'Hãy nhập tên đăng nhập và mật khẩu.';
-    if (/AVATAR/.test(code)) return 'Chọn ảnh PNG, JPEG, WebP hoặc GIF tối đa 2 MB.';
-    if (/PROJECT_NAME|NAME_REQUIRED/.test(code)) return 'Hãy nhập tên project.';
-    if (/LAST_PROJECT/.test(code)) return 'Hãy tạo một project khác trước khi xóa project cuối cùng.';
-    return 'Chưa hoàn tất thao tác. Kiểm tra kết nối sao lưu rồi thử lại.';
+    if (/UNSAVED_CONFIG/.test(code)) return 'Đang lưu thông tin bạn vừa sửa, chờ vài giây rồi đổi project nhé.';
+    if (/UNSAVED_PLAN/.test(code)) return 'Hãy lưu hoặc hủy phần đang chỉnh sửa trước khi đổi project.';
+    if (/BUSY|ACTIVE/.test(code)) return 'Đang có lượt tìm bài chạy dở. Bạn bấm Dừng trước khi đổi project nhé.';
+    if (/PROJECT_BACKUP_CANCELLED|TIMEOUT|ABORT/.test(code)) return 'Sao lưu đang bị gián đoạn. Bạn thử bấm lại nhé.';
+    if (/CONFLICT/.test(code)) return 'Project này vừa được sửa trên máy khác. Dữ liệu trên máy này vẫn được giữ nguyên.';
+    if (/EXISTS|TAKEN/.test(code)) return 'Tên đăng nhập này đã có người dùng rồi.';
+    if (/INVALID_CREDENTIALS|AUTH_FAILED|LOGIN_FAILED|PASSWORD/.test(code)) return 'Tên đăng nhập hoặc mật khẩu chưa đúng. Bạn kiểm tra lại nhé.';
+    if (/DATABASE.*MISSING|NOT_CONFIGURED|BACKUP_UNAVAILABLE/.test(code)) return 'Chưa bật kết nối sao lưu cho máy này.';
+    if (/DATABASE_UNAVAILABLE/.test(code)) return 'Không kết nối được máy chủ sao lưu. Bạn kiểm tra lại mạng Internet rồi thử lại nhé.';
+    if (/INVITE_REQUIRED/.test(code)) return 'Nhập mã mời do FindLink gửi nhé.';
+    if (/DEVICE_LIMIT_REACHED|DEVICE_REVOKED/.test(code)) return 'Máy tính này chưa được cấp quyền đăng nhập. Nhắn cho hỗ trợ FindLink để mở thêm máy nhé.';
+    if (/AUTH_INPUT_INVALID/.test(code)) return 'Bạn chưa nhập đủ tên đăng nhập và mật khẩu.';
+    if (/AVATAR/.test(code)) return 'Hãy chọn ảnh PNG, JPEG, WebP hoặc GIF dung lượng dưới 2 MB.';
+    if (/PROJECT_NAME|NAME_REQUIRED/.test(code)) return 'Hãy đặt tên cho project trước khi lưu.';
+    if (/LAST_PROJECT/.test(code)) return 'Cần giữ lại ít nhất 1 project. Hãy tạo project mới trước khi xóa project này.';
+    return 'Thao tác chưa thành công. Bạn kiểm tra lại mạng Internet rồi thử lại nhé.';
   }
 
   async function action(work: () => Promise<ProjectWorkspaceState>, errorTarget = 'project-message'): Promise<boolean> {

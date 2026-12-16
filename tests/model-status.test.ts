@@ -2,17 +2,18 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { modelPauseMessage } from '../src/shared/model-status.js';
 
-test('AI transport failure explains the reserved credits and saved data', () => {
-  assert.match(modelPauseMessage('MODEL_NETWORK_USAGE_UNKNOWN')!, /Kết nối AI.*giữ dự phòng/);
-  assert.match(modelPauseMessage('MODEL_NETWORK_USAGE_UNKNOWN')!, /Dữ liệu đã thu vẫn được lưu/);
+test('AI transport failure explains saved data in plain Vietnamese', () => {
+  assert.match(modelPauseMessage('MODEL_NETWORK_USAGE_UNKNOWN')!, /Mạng vừa bị chập chờn/);
+  assert.match(modelPauseMessage('MODEL_NETWORK_USAGE_UNKNOWN')!, /lưu an toàn/);
 });
 
-test('model stop explanations distinguish the retired call cap, CSD money and provider billing/quota', () => {
-  assert.match(modelPauseMessage('MODEL_CALL_LIMIT_REACHED')!, /bản cũ.*Tiếp tục lượt này/);
-  assert.match(modelPauseMessage('MODEL_GLOBAL_BUDGET_EXHAUSTED')!, /giới hạn chi tiêu AI.*vẫn được lưu/);
-  assert.match(modelPauseMessage('MODEL_BUDGET_BUSY')!, /chưa kết luận đã hết tiền/);
-  assert.match(modelPauseMessage('MODEL_BUDGET_EXHAUSTED')!, /giới hạn chi phí của lượt này/);
-  assert.match(modelPauseMessage('MODEL_BILLING_EMPTY')!, /thanh toán hoặc số dư/);
-  assert.match(modelPauseMessage('MODEL_HTTP_429')!, /Dịch vụ AI đang giới hạn/);
+test('model stop explanations use plain non-tech messages and exact weekly credits exhausted text', () => {
+  assert.match(modelPauseMessage('MODEL_CALL_LIMIT_REACHED')!, /phiên bản trước.*Tiếp tục/);
+  assert.equal(modelPauseMessage('WEEKLY_CREDITS_EXHAUSTED'), 'Hết credits! Bạn đã dùng hết credits trong tuần này');
+  assert.equal(modelPauseMessage('MODEL_GLOBAL_BUDGET_EXHAUSTED'), 'Hết credits! Bạn đã dùng hết credits trong tuần này');
+  assert.equal(modelPauseMessage('MODEL_BUDGET_EXHAUSTED'), 'Hết credits! Bạn đã dùng hết credits trong tuần này');
+  assert.equal(modelPauseMessage('MODEL_BILLING_EMPTY'), 'Hết credits! Bạn đã dùng hết credits trong tuần này');
+  assert.match(modelPauseMessage('MODEL_BUDGET_BUSY')!, /tính nốt số credits/);
+  assert.match(modelPauseMessage('MODEL_HTTP_429')!, /đông người dùng/);
   assert.equal(modelPauseMessage('SOURCE_EXHAUSTED'), null);
 });

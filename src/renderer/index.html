@@ -292,7 +292,7 @@
             <span data-filter-band="STANDARD">Standard<small>Lọc tiêu chuẩn</small></span>
             <span data-filter-band="QUALITY">Quality<small>Lọc kỹ</small></span>
           </div>
-          <p id="filter-mode-help" class="helper">Tìm rộng cả bối cảnh, sở thích và cơ hội gián tiếp.</p>
+          <p id="filter-mode-help" class="helper">Lấy hầu hết bài có liên quan tới chủ đề, kể cả quảng cáo và seeding; chỉ bỏ bài hoàn toàn lạc đề.</p>
         </div>
 
         <div id="opportunity-config" hidden>
@@ -331,7 +331,7 @@
             <label class="metric-box metric-box-rose">
               <span class="metric-tag">🎯 MỤC TIÊU NHẬN</span>
               <span class="metric-label">Số bài muốn nhận</span>
-              <input id="suitable-target" type="number" min="1" max="5000" step="1" value="1000" disabled>
+              <input id="suitable-target" type="number" min="1" max="100000" step="1" value="1000" disabled>
             </label>
             <div class="metric-box metric-box-lavender time-range-card">
               <div class="time-range-header">
@@ -352,14 +352,9 @@
                 <button type="button" class="time-range-stop" data-time-range="ALL" disabled>Vô tận</button>
               </div>
             </div>
-            <button id="advanced-settings-toggle" type="button" class="settings-toggle secondary-button"
-              aria-expanded="false" aria-controls="advanced-settings" aria-label="Cấu hình nâng cao" title="Cấu hình nâng cao">
-              <svg class="icon" aria-hidden="true"><use href="#icon-settings" /></svg>
-            </button>
           </div>
 
-          <p class="helper section-hint">💡 Số bài muốn nhận tính chung các nguồn. Có thể chạy nhiều giờ; kết quả được
-            lưu tự động để tiếp tục bất cứ lúc nào. Chỉ phân tích bài gốc.</p>
+          <p class="helper section-hint">💡 Số bài muốn nhận tính chung từ các mạng đã chọn. Kết quả được lưu tự động để bạn có thể dừng và tiếp tục bất cứ lúc nào.</p>
 
           <div id="advanced-settings" class="advanced-settings" hidden>
             <h3>Cấu hình nâng cao</h3>

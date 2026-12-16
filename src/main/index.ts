@@ -98,7 +98,9 @@ async function bootstrap() {
   const environmentKey = managed ? null : resolveGeminiApiKey();
   const geminiKey = managed ? null : await createGeminiKeySettings(secrets, () => environmentKey, { preferEnvironment: true });
   const appConfig = createUserConfigStore(join(paths.userData, 'data'));
-  const machineSpendLimits = () => appConfig.read().spendLimits ?? DEFAULT_USER_SPEND_LIMITS;
+  const machineSpendLimits = () => managed
+    ? { totalUsd: DEFAULT_USER_SPEND_LIMITS.totalUsd, dailyUsd: DEFAULT_USER_SPEND_LIMITS.dailyUsd }
+    : (appConfig.read().spendLimits ?? DEFAULT_USER_SPEND_LIMITS);
   const spending = createDurableSpend({ managed: !!managed, ...(qa ? { file: join(paths.userData, 'spending', 'ledger.sqlite') } : {}),
     envelope: () => ({ scope: 'USER', model: REBUILD_MODEL,
     ...machineSpendLimits() }) });

@@ -124,7 +124,10 @@ export function createModelQueue(pool: Pool, config: BackendConfig, transport: t
         AND revoked_at IS NULL AND (kind='TRIAL')=$3 AND amount>spent+held ORDER BY ends_at,id FOR UPDATE`,
         [actor.accountId, current.now, current.funding === 'TRIAL'])).rows;
       const total = grants.reduce((sum, grant) => sum + BigInt(grant.amount) - BigInt(grant.spent) - BigInt(grant.held), 0n);
-      if (total < bound) throw new ApiError(402, BigInt(current.status.held) ? 'MODEL_BUDGET_BUSY' : 'MODEL_BUDGET_EXHAUSTED');
+      if (total < bound) {
+        const exhaustedCode = current.status.weeklyCredits ? 'WEEKLY_CREDITS_EXHAUSTED' : 'MODEL_BUDGET_EXHAUSTED';
+        throw new ApiError(402, BigInt(current.status.held) ? 'MODEL_BUDGET_BUSY' : exhaustedCode);
+      }
       const inline = !!options.inlineExecution;
       const wire = managedModelBody(lease.model, request);
       // Serverless mode skips the QUEUED window so external pollers cannot intercept the row.

@@ -158,24 +158,23 @@ if (!process.versions.electron) {
         assert.doesNotMatch(JSON.stringify(json), /(?:_usd|Usd)"/);
         offline = false;
         entitlementOverride = {
-          state: 'STARTER', reason: null, available: '250000000', held: '0', spent: '750000000',
-          weeklyCredits: '1000000000', resetsAt: '2026-12-12T00:00:00.000Z',
+          state: 'STARTER', reason: null, available: '250000000', held: '0', spent: '1250000000',
+          weeklyCredits: '1500000000', resetsAt: '2026-12-12T00:00:00.000Z',
           until: '2027-06-05T00:00:00.000Z', planLabel: 'Tiny Cafe · 6 tháng',
           rawRemaining: null, verified: true, checkoutAvailable: false,
         };
         await run("document.getElementById('managed-service-open').click()");
-        await until("document.getElementById('managed-balance').textContent.includes('2.500 / 10.000 credits')");
+        await until("document.getElementById('managed-balance').textContent.includes('2.500 / 15.000 credits')");
         assert.equal(await run("document.getElementById('managed-credit-meter').hidden"), false);
-        assert.match(await run("document.getElementById('managed-reset-info').textContent"), /Hồi lại 10\.000 credits/);
+        assert.match(await run("document.getElementById('managed-reset-info').textContent"), /Hồi lại 15\.000 credits/);
         assert.equal(await run("document.querySelector('#managed-service-dialog .service-offers').hidden"), true);
-        assert.equal(await run("document.getElementById('model-budget').max"), '10000');
-        assert.equal(await run("document.getElementById('model-budget').value"), '10000');
-        assert.equal(await run("document.getElementById('machine-spend-controls').hidden"), true);
-        assert.match(await run("document.getElementById('spend-status').textContent"), /Đã dùng tuần này 7\.500 credits.*Còn 2\.500 credits \/ 10\.000 credits/);
+        assert.equal(await run("document.getElementById('advanced-settings-toggle')"), null);
+        assert.equal(await run("document.getElementById('advanced-settings').hidden"), true);
         await run("document.getElementById('managed-service-dialog').close()");
-        entitlementOverride = { ...entitlementOverride, reason: 'WEEKLY_CREDITS_EXHAUSTED', available: '0', spent: '1000000000' };
+        entitlementOverride = { ...entitlementOverride, reason: 'WEEKLY_CREDITS_EXHAUSTED', available: '0', spent: '1500000000' };
         await run("document.getElementById('managed-service-open').click()");
         await until("document.getElementById('managed-starter').classList.contains('is-exhausted')");
+        assert.equal(await run("document.getElementById('managed-access-note').textContent"), 'Hết credits! Bạn đã dùng hết credits trong tuần này');
         assert.equal(await run("document.getElementById('start').disabled"), true);
         await run("document.getElementById('managed-service-dialog').close()");
         offline = true;

@@ -30,7 +30,7 @@ test('stale expected cap, nonmonotonic or oversized changes and invalid observed
   try {
     recordRawCapExtension(args(dir, plan)); const before = readFileSync(join(dir, 'runtime-limit-overrides.jsonl'), 'utf8');
     assert.throws(() => recordRawCapExtension(args(dir, plan)), /EXPECTED_CAP_MISMATCH/);
-    assert.throws(() => recordRawCapExtension({ ...args(dir, plan), toRawCap: 100001 }), /EXTENSION_INVALID/);
+    assert.throws(() => recordRawCapExtension({ ...args(dir, plan), toRawCap: 1000001 }), /EXTENSION_INVALID/);
     assert.throws(() => recordRawCapExtension({ ...args(dir, plan), toRawCap: 2999 }), /EXTENSION_INVALID/);
     assert.throws(() => recordRawCapExtension({ ...args(dir, plan), observedCounts: { raw: 10, suitable: 9, pending: 2 } }), /COUNTS_INVALID/);
     assert.equal(readFileSync(join(dir, 'runtime-limit-overrides.jsonl'), 'utf8'), before);

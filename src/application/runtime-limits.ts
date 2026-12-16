@@ -3,6 +3,7 @@ import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import type { CampaignPlan } from '../domain/campaign-plan.js';
 import { contentHash } from '../domain/conversation.js';
+import { MAX_RAW_POSTS } from '../shared/collection-limits.js';
 
 export interface ObservedLimitCounts { raw: number; suitable: number; pending: number }
 export interface RawCapOverride {
@@ -15,7 +16,7 @@ export interface EffectiveRuntimeLimits {
   override_count: number; latest_override_id: string | null; overrides: RawCapOverride[];
 }
 const filename = 'runtime-limit-overrides.jsonl';
-const validCap = (n: unknown): n is number => Number.isSafeInteger(n) && Number(n) > 0 && Number(n) <= 100000;
+const validCap = (n: unknown): n is number => Number.isSafeInteger(n) && Number(n) > 0 && Number(n) <= MAX_RAW_POSTS;
 function validateCounts(value: ObservedLimitCounts): void {
   if (!value || ![value.raw, value.suitable, value.pending].every(n => Number.isSafeInteger(n) && n >= 0)
     || value.suitable + value.pending > value.raw) throw Error('RUNTIME_LIMIT_COUNTS_INVALID');

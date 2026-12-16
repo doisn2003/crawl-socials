@@ -75,14 +75,18 @@ test('four named policies retain weak personal beauty wishes in Standard without
       const index = snapshots.findIndex(s => s.post!.text === p.spans[0]!.text);
       return { ...facts[index]!, i: p.i };
     })), options = { assessmentCacheDirectory: root, evaluatedAt: '2026-11-06T00:00:00Z' };
-    for (const [mode, wanted] of [['CONSISTENT', [true, true, true, false, false]], ['STANDARD', [true, true, false, false, false]], ['QUALITY', [true, false, false, false, false]]] as const) {
+    for (const [mode, wanted] of [
+      ['CONSISTENT', [true, true, true, true, false]],
+      ['STANDARD', [true, true, true, false, false]],
+      ['QUALITY', [true, true, false, false, false]],
+    ] as const) {
       const response = await classifyConversations(plan(mode), snapshots, mock.gateway, options);
       assert.deepEqual(response.decisions.map(d => d.classification === 'SUITABLE'), wanted);
       assert.equal(response.decisions[1]!.intents?.includes('DIRECT_NEED'), false);
     }
-    // Commercial raw-text cue triggers a single Quality review for the advertising post only.
+    // Single primary factual reading is reused across all 3 relaxed modes with zero extra review calls.
+    assert.equal(mock.requests.length, 1);
     assert.equal(mock.requests[0]!.purpose, POST_EVIDENCE_VERSION);
-    assert.equal(mock.requests.filter(r => r.purpose === POST_EVIDENCE_VERSION).length, 1);
     assert.deepEqual(FILTER_MODES, ['OFF', 'CONSISTENT', 'STANDARD', 'QUALITY']);
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
@@ -154,57 +158,55 @@ test('targeted repair preserves valid siblings and never accepts missing or fabr
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
-test('Quality review is blind, corrects policy interpretation, and shares final evidence across modes without a third call', async () => {
+test('Quality runs single-pass (former Standard policy) and shares cached primary evidence across all modes without extra review calls', async () => {
   const root = mkdtempSync(join(tmpdir(), 'csd-post-review-'));
   try {
     const source = snapshot('Mình chia sẻ trải nghiệm chăm da, giá 200k có hợp lý không?');
-    const mock = model((request, call) => {
-      if (call > 1) { assert.ok(!JSON.stringify(request.input).includes('first_assessment')); assert.ok(!JSON.stringify(request.input).includes('flags')); }
-      return [fact(0, { opportunities: ['EXPERIENCE', 'DISCUSSION'], goal_fit: call === 1 ? 'RELATED' : 'EXACT', flags: call === 1 ? ['CONTEXT'] : [] })];
-    });
+    const mock = model(() => [fact(0, { opportunities: ['EXPERIENCE', 'DISCUSSION'], goal_fit: 'RELATED', usefulness: 'POSSIBLE', flags: ['CONTEXT'] })]);
     const campaign = plan('QUALITY'); campaign.prompt = 'Tìm trải nghiệm và thảo luận chăm sóc da';
     const options = { assessmentCacheDirectory: root };
     const out = await classifyConversations(campaign, [source], mock.gateway, options);
-    assert.equal(out.decisions[0]!.classification, 'SUITABLE'); assert.equal(out.decisions[0]!.attributes?.review_state, 'COMPLETE');
-    await classifyConversations(campaign, [source], mock.gateway, options);
+    assert.equal(out.decisions[0]!.classification, 'SUITABLE');
+    assert.equal(out.decisions[0]!.reason_code, 'POST_OPPORTUNITY_QUALITY');
     const standard = withFilterPolicy(campaign, 'STANDARD');
     const revised = await classifyConversations(standard, [source], mock.gateway, options);
-    assert.equal(revised.decisions[0]!.attributes?.goal_fit, 'EXACT'); assert.equal(mock.requests.length, 2);
+    assert.equal(revised.decisions[0]!.classification, 'SUITABLE');
+    assert.equal(mock.requests.length, 1);
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
-test('two valid conflicting readings close Quality as not suitable without a paid vote', async () => {
-  const root = mkdtempSync(join(tmpdir(), 'csd-post-conflict-'));
+test('Consistent accepts related ads and seeding while still rejecting completely unrelated posts', async () => {
+  const sources = [
+    snapshot('Quán cafe em đang giảm giá 50% cuối tuần, mời mọi người ghé uống thử!', 'seeding'),
+    snapshot('Bán đất nền sổ đỏ chính chủ mặt tiền', 'unrelated'),
+  ];
+  const mock = model(() => [
+    fact(0, { topic: 'RELATED', promotion: 'YES', actor: 'PROVIDER', opportunities: [], usefulness: 'NONE', goal_fit: 'NONE' }),
+    fact(1, { topic: 'UNRELATED', promotion: 'YES', actor: 'PROVIDER', opportunities: [], usefulness: 'NONE', goal_fit: 'NONE' }),
+  ]);
+  const consistent = await classifyConversations(plan('CONSISTENT'), sources, mock.gateway);
+  assert.deepEqual(consistent.decisions.map(d => d.classification), ['SUITABLE', 'NOT_SUITABLE']);
+  const standard = await classifyConversations(plan('STANDARD'), sources, mock.gateway);
+  assert.deepEqual(standard.decisions.map(d => d.classification), ['NOT_SUITABLE', 'NOT_SUITABLE']);
+});
+
+test('pre-existing cached Quality review file is still applied when reopening historical runs', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'csd-post-historical-review-'));
   try {
-    const mock = model((_r, call) => [fact(0, { promotion: call === 1 ? 'NO' : 'YES', flags: ['PROMOTION'] })]);
-    const source = snapshot('Chia sẻ cảm nhận về cơ sở chăm sóc da'), options = { assessmentCacheDirectory: root };
+    const source = snapshot('Chia sẻ cảm nhận về cơ sở chăm sóc da');
+    const mock = model(() => [fact(0, { promotion: 'NO', flags: ['PROMOTION'] })]);
+    const options = { assessmentCacheDirectory: root };
+    await classifyConversations(plan('QUALITY'), [source], mock.gateway, options);
+    const primaryFile = readdirSync(root)[0]!;
+    const primaryKey = primaryFile.slice(0, -5);
+    writeFileSync(join(root, primaryKey + '-review.json'), JSON.stringify({
+      key: primaryKey + '-review', state: 'COMPLETE', evidence: fact(0, { promotion: 'YES' }),
+    }));
     const quality = await classifyConversations(plan('QUALITY'), [source], mock.gateway, options);
     assert.equal(quality.decisions[0]!.reason_code, 'POST_QUALITY_REVIEW_CONFLICT');
     assert.equal(quality.decisions[0]!.classification, 'NOT_SUITABLE');
-    assert.equal(quality.decisions[0]!.assessment_status, 'ASSESSED');
-    assert.equal(quality.failures.length, 0);
-    const standard = await classifyConversations(plan('STANDARD'), [source], mock.gateway, options);
-    assert.equal(standard.decisions[0]!.classification, null); assert.equal(mock.requests.length, 2);
+    assert.equal(mock.requests.length, 1);
   } finally { rmSync(root, { recursive: true, force: true }); }
-});
-
-test('Quality closes inconclusive evidence only when a valid second reading was returned', async () => {
-  const source = snapshot('Mình muốn tìm spa chăm sóc da');
-  const first = fact(0, { topic: 'UNKNOWN', flags: ['CONTEXT'] });
-  const valid = model(() => [first]);
-  const completed = await classifyConversations(plan('QUALITY'), [source], valid.gateway);
-  assert.equal(completed.decisions[0]!.reason_code, 'POST_QUALITY_REVIEW_UNCONFIRMED');
-  assert.equal(completed.decisions[0]!.classification, 'NOT_SUITABLE');
-  assert.equal(valid.requests.length, 2);
-
-  const stopped = model((_request, call) => {
-    if (call === 2) throw new ModelGatewayError('MODEL_BUDGET_EXHAUSTED', false, null);
-    return [first];
-  });
-  const pending = await classifyConversations(plan('QUALITY'), [source], stopped.gateway);
-  assert.equal(pending.decisions[0]!.assessment_status, 'PENDING');
-  assert.equal(pending.decisions[0]!.reason_code, 'MODEL_BUDGET_EXHAUSTED');
-  assert.equal(pending.decisions[0]!.classification, null);
 });
 
 test('new recipes and historical recipes are independently pinned; OFF never invokes the classifier', async () => {
@@ -216,11 +218,11 @@ test('new recipes and historical recipes are independently pinned; OFF never inv
   await assert.rejects(classifyConversations(plan('STANDARD'), [snapshot('Mình cần spa')], mock.gateway, { maxBatchSize: 0 }), /POST_BATCH_INVALID/);
 });
 
-test('a billed incomplete review gets a bounded repair without rerunning the successful primary', async () => {
+test('Quality primary incomplete response gets bounded repair cleanly without extra review pass', async () => {
   const root = mkdtempSync(join(tmpdir(), 'csd-post-review-failed-'));
   try {
     const mock = model((_request, call) => {
-      if (call === 2) throw new ModelGatewayError('MODEL_INCOMPLETE_RESPONSE', false, 'billed-attempt');
+      if (call === 1) throw new ModelGatewayError('MODEL_INCOMPLETE_RESPONSE', false, 'billed-attempt');
       return [fact(0, { flags: ['CONTEXT'] })];
     });
     const sources = [snapshot('Mình muốn tìm spa chăm sóc da')], options = { assessmentCacheDirectory: root };
@@ -228,8 +230,8 @@ test('a billed incomplete review gets a bounded repair without rerunning the suc
     assert.equal(first.decisions[0]!.classification, 'SUITABLE');
     assert.equal(first.failures.length, 0);
     const second = await classifyConversations(plan('QUALITY'), sources, mock.gateway, options);
-    assert.equal(second.decisions[0]!.classification, 'SUITABLE'); assert.equal(mock.requests.length, 3);
-    assert.equal(mock.requests.filter(r => r.purpose === POST_EVIDENCE_VERSION).length, 1);
+    assert.equal(second.decisions[0]!.classification, 'SUITABLE'); assert.equal(mock.requests.length, 2);
+    assert.equal(mock.requests.filter(r => r.purpose === POST_EVIDENCE_VERSION).length, 2);
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
@@ -302,15 +304,15 @@ test('a pretransport budget stop during repair preserves previous failures and t
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
-test('malformed review reaches its durable cap without repeating primary or silently accepting', async () => {
+test('Quality single-pass avoids triggering malformed review loops while respecting primary repair caps', async () => {
   const root = mkdtempSync(join(tmpdir(), 'csd-post-review-cap-'));
   try {
-    const mock = model((request) => [fact(0, { flags: ['CONTEXT'], ev: request.purpose.endsWith('-review') ? [] : [0] })]);
+    const mock = model(() => [fact(0, { flags: ['CONTEXT'], ev: [0] })]);
     const sources = [snapshot('Mình muốn tìm spa chăm sóc da')], options = { assessmentCacheDirectory: root };
     const first = await classifyConversations(plan('QUALITY'), sources, mock.gateway, options);
-    assert.equal(first.decisions[0]!.classification, null); assert.equal(first.decisions[0]!.reason_code, 'POST_EVIDENCE_REQUIRED');
-    assert.equal(first.decisions[0]!.attributes?.assessment_attempts, 3); assert.equal(mock.requests.length, 4);
-    await classifyConversations(plan('QUALITY'), sources, mock.gateway, options); assert.equal(mock.requests.length, 4);
+    assert.equal(first.decisions[0]!.classification, 'SUITABLE');
+    assert.equal(mock.requests.length, 1);
+    await classifyConversations(plan('QUALITY'), sources, mock.gateway, options); assert.equal(mock.requests.length, 1);
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 

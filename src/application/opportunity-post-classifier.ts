@@ -251,11 +251,8 @@ export async function classifyOpportunityPosts(plan: CampaignPlan, snapshots: Co
       const reviewed = read(e.key + '-review');
       // A completed fact revision applies consistently when switching any of the three modes.
       if (reviewed?.state === 'COMPLETE') { useReview(e, validateOpportunityEvidence(reviewed.evidence, e.snapshot)); continue; }
-      if (plan.filter_mode !== 'QUALITY' || !opportunityReviewReasons(e.evidence, e.snapshot).length) {
-        decisions.set(e.snapshot.id, opportunityEvidenceDecision(plan, e.snapshot, e.evidence, model)); continue;
-      }
-      if (reviewed && !canRetry(reviewed)) pending(e.snapshot, Error(reviewed.last_error ?? 'POST_REVIEW_UNRESOLVED'), e.evidence, reviewed);
-      else reviewQueue.push(e);
+      // Quality now uses the single-pass Standard policy without triggering an extra paid review pass.
+      decisions.set(e.snapshot.id, opportunityEvidenceDecision(plan, e.snapshot, e.evidence, model));
     } catch (error) { pending(e.snapshot, error, e.evidence); }
   }
   await assess(reviewQueue, true, useReview);

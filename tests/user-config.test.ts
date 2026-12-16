@@ -51,7 +51,7 @@ test('configuration rejects malformed values and unsupported targets before touc
   store.save(original);
   const invalid: unknown[] = [
     null, [], { keywords: [], minimumPosts: '10' }, { keywords: [], minimumPosts: 0 },
-    { keywords: [], minimumPosts: 5001 }, { keywords: [], minimumPosts: 1.5 },
+    { keywords: [], minimumPosts: 100001 }, { keywords: [], minimumPosts: 1.5 },
     { keywords: [], minimumPosts: 10, trial: true }, { keywords: [''], minimumPosts: 10 },
     { keywords: ['   '], minimumPosts: 10 }, { keywords: ['line\nbreak'], minimumPosts: 10 },
     { keywords: [17], minimumPosts: 10 }, { keywords: ['x'.repeat(201)], minimumPosts: 10 },

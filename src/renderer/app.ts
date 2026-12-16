@@ -151,9 +151,12 @@ function setSaveStatus(message: string, kind: string) {
   const node = element('save-status'); node.textContent = message; node.dataset.state = kind;
 }
 function readConfig(): UserConfig {
+  const totalTarget = Number(suitableTarget.value);
+  const safeTarget = Number.isSafeInteger(totalTarget) && totalTarget >= 1 ? totalTarget : 1000;
+  const effectiveRawCap = Math.min(MAX_RAW_POSTS, Math.max(DEFAULT_RAW_CAP, safeTarget));
   return {
     filterPercent: filterMode.valueAsNumber,
-    spendLimits: { totalUsd: spendTotal.valueAsNumber / CREDITS_PER_USD, dailyUsd: spendDaily.valueAsNumber / CREDITS_PER_USD },
+    spendLimits: { totalUsd: DEFAULT_USER_SPEND_LIMITS.totalUsd, dailyUsd: DEFAULT_USER_SPEND_LIMITS.dailyUsd },
     performance: 'BALANCED',
     keywords: [...new Set(keywords.value.split(/\r?\n/).map(value => value.trim()).filter(Boolean))],
     minimumPosts: minimumPosts.value.trim() ? Number(minimumPosts.value) : NaN,
@@ -162,28 +165,25 @@ function readConfig(): UserConfig {
         enabled: true, filterMode: currentFilter(), prompt: campaignPrompt.value, brandContext: brandContext.value,
         languageScope: 'VIETNAMESE',
         timeRange: currentTimeRange(),
-        totalTarget: Number(suitableTarget.value),
-        rawCap: Number(rawCap.value), budgetUsd: currentFilter() === 'OFF' ? 0 : Number(modelBudget.value) / CREDITS_PER_USD, commentsEnabled: collectComments.checked,
+        totalTarget,
+        rawCap: effectiveRawCap,
+        budgetUsd: currentFilter() === 'OFF' ? 0 : DEFAULT_RUN_BUDGET_USD,
+        commentsEnabled: false,
       }
     } : {})
   };
 }
 const weeklyCapUsd = () => managedUi.weeklyBudgetUsd();
 function validateConfig(value: UserConfig): string {
-  if (value.spendLimits && ![value.spendLimits.totalUsd, value.spendLimits.dailyUsd].every(limit => Number.isFinite(limit) && limit >= 0 && limit <= 10000))
-    return 'Kiểm tra trần chi tiêu AI cộng dồn và mỗi ngày trong Cấu hình nâng cao.';
-  if (value.keywords.length > MAX_SEARCH_QUERIES) return 'Tối đa 240 từ khóa cho mỗi lượt thu thập.';
-  if (value.keywords.some(word => word.length > 200)) return 'Mỗi từ khóa cần có tối đa 200 ký tự.';
+  if (value.keywords.length > MAX_SEARCH_QUERIES) return 'Bạn nhập quá nhiều từ khóa (tối đa 240 dòng).';
+  if (value.keywords.some(word => word.length > 200)) return 'Mỗi dòng từ khóa không nên dài quá 200 ký tự.';
   if (!Number.isSafeInteger(value.minimumPosts) || value.minimumPosts < 1 || value.minimumPosts > MAX_RESULT_TARGET)
-    return 'Mục tiêu phải là số nguyên từ 1 đến 5.000 bài cho mỗi mạng.';
+    return 'Hãy nhập số bài muốn nhận hợp lệ (từ 1 trở lên).';
   if (value.opportunity) {
     const o = value.opportunity;
-    const maxBudgetUsd = weeklyCapUsd() ?? 30;
-    if (o.enabled && o.filterMode !== 'OFF' && !o.prompt.trim()) return 'Hãy mô tả cuộc thảo luận bạn muốn tìm.';
-    if (!Number.isSafeInteger(o.totalTarget) || o.totalTarget < 1 || o.totalTarget > MAX_RESULT_TARGET) return 'Số bài muốn nhận phải từ 1 đến 5.000.';
-    if (!Number.isSafeInteger(o.rawCap) || o.rawCap < o.totalTarget || o.rawCap > MAX_RAW_POSTS) return 'Số bài tìm tối đa cần ít nhất bằng số bài muốn nhận và không quá 50.000.';
-    if (!Number.isFinite(o.budgetUsd) || (o.filterMode === 'OFF' ? o.budgetUsd !== 0 : o.budgetUsd <= 0) || o.budgetUsd > maxBudgetUsd)
-      return `Ngân sách AI cần lớn hơn 0 và không quá ${formatCredits(maxBudgetUsd)}.`;
+    if (o.enabled && o.filterMode !== 'OFF' && !o.prompt.trim()) return 'Hãy nhập nội dung bạn muốn tìm ở Bước 1.';
+    if (!Number.isSafeInteger(o.totalTarget) || o.totalTarget < 1 || o.totalTarget > MAX_RESULT_TARGET)
+      return `Số bài muốn nhận cần từ 1 đến ${number(MAX_RESULT_TARGET)}.`;
   }
   return '';
 }
@@ -195,62 +195,46 @@ function selectableProfiles() {
 
 function friendlyError(error: unknown, fallback: string): string {
   const text = error instanceof Error ? error.message : String(error);
-  if (/DISCOVERY_BUSY/.test(text)) return 'Đang bắt đầu lượt tìm bổ sung, vui lòng đợi hoàn tất.';
-  if (/CAMPAIGN_INTENT_UNRESOLVED|DRAFT_REQUIRED/.test(text)) return 'Hãy làm rõ nhu cầu và xem kế hoạch trước khi thu thập.';
-  if (/CAMPAIGN_ANSWER_INVALID/.test(text)) return 'Hãy trả lời các câu hỏi bắt buộc hoặc nhập nội dung sửa mục tiêu trước khi gửi.';
-  if (/CAMPAIGN_SEMANTIC_VALIDATION_FAILED/.test(text)) return 'AI chưa tạo được bộ từ khóa hợp lệ sau một lượt sửa. Chọn Thử lại kế hoạch; câu trả lời và chi phí vẫn được giữ.';
-  if (/RETAINED_OPPORTUNITY_JOURNAL_REQUIRED/.test(text))
-    return 'Lượt dữ liệu này chưa có lịch sử hội thoại để lọc lại. Hãy chọn một lượt thu theo nhu cầu khác.';
-  if (/RETAINED_.*(?:CHANGED|MISMATCH|TRUNCATED|CORRUPT)/.test(text))
-    return 'Dữ liệu nguồn đã thay đổi hoặc không còn khớp mốc đã lưu. Lượt lọc lại đã dừng; hãy lập lượt mới để đọc lại nguồn.';
-  if (/RETAINED_.*LIMIT/.test(text))
-    return 'Dữ liệu vượt giới hạn đọc an toàn của lượt lọc lại. Các file nguồn vẫn được giữ nguyên.';
-  if (/RETAINED_/.test(text))
-    return 'Chưa lọc lại được dữ liệu đã chọn. Kiểm tra nguồn còn trên máy và kế hoạch mới đã được lưu.';
-  if (/DRAFT_PLAN_COMMITTED/.test(text))
-    return 'Yêu cầu này đã được dùng cho một lượt thu. Bạn có thể tiếp tục lượt đó, hoặc sửa yêu cầu và chọn Xem tiêu chí trước khi thu để bắt đầu lượt mới.';
-  if (/DRAFT_PREPARATION_INTERRUPTED/.test(text))
-    return 'Lần chuẩn bị trước bị gián đoạn. Chọn Thử lại kế hoạch; nội dung và chi phí đã được lưu.';
-  if (/DRAFT_PREPARATION_INCOMPLETE/.test(text))
-    return 'Kế hoạch chưa lập xong. Chọn Thử lại kế hoạch để tiếp tục với chi phí đã ghi nhận.';
-  if (/DRAFT_CONFIG_MISMATCH|DRAFT_CONFIG_CHANGED/.test(text))
-    return 'Nhu cầu hoặc giới hạn đã thay đổi. Xem lại kế hoạch trước khi bắt đầu.';
-  if (/DRAFT_REVISION|DRAFT_STATE|DRAFT_NOT_AVAILABLE|DRAFT_ALREADY_STARTED/.test(text))
-    return 'Kế hoạch đã thay đổi. Tải lại trạng thái và kiểm tra tiêu chí trước khi tiếp tục.';
-  if (/DRAFT_UNSUPPORTED|PRESET_UNSUPPORTED|CLASSIFIER_POLICY_UNSUPPORTED|PLANNER_POLICY_UNSUPPORTED|PLANNER_RECIPE_MISMATCH/.test(text))
-    return 'Bộ lọc này cần được nâng cấp. Hãy lập kế hoạch mới từ nhu cầu của bạn.';
-  if (/CRITERIA|CAMPAIGN_PLAN_INVALID|CAMPAIGN_INVALID|PRESET_.*INVALID/.test(text))
-    return 'Tiêu chí chưa hợp lệ. Kiểm tra chủ đề và từ khóa; mỗi giá trị danh sách nằm trên một dòng.';
-  if (/MODEL_INVALID|MODEL_SCHEMA|COMPILE|CAMPAIGN_COMPILATION/.test(text))
-    return 'AI chưa trả về kế hoạch hợp lệ. Bạn có thể thử lại; chi phí đã phát sinh vẫn được ghi nhận.';
-  if (/AUTHENTICATION_REQUIRED|LOGIN_REQUIRED|NOT_AUTHENTICATED|PROFILE_NOT_AUTHENTICATED/.test(text))
-    return 'Phiên đăng nhập chưa sẵn sàng hoặc đã hết hiệu lực. Hãy đăng nhập lại rồi chọn nguồn.';
-  if (/PROFILE_NOT_FOUND|PROFILE_INPUT_INVALID|PROFILE_REMOVE_UNSUPPORTED/.test(text))
-    return 'Không tìm thấy hoặc không thể thao tác với tài khoản đã chọn.';
-  if (/SESSION_RECOVERY_REQUIRED|SESSION_SAVE_FAILED|PERSISTENCE/.test(text))
-    return 'Không thể lưu hoặc khôi phục phiên tài khoản. Hãy đóng phiên rồi mở lại ứng dụng.';
-  if (/RUN_ACTIVE|RUN_IN_PROGRESS|COLLECTOR_BUSY|COLLECTION_BUSY/.test(text))
-    return 'Một lượt thu thập đang chạy. Hãy dừng lượt hiện tại trước.';
-  if (/CONFIG_INVALID|INVALID_CONFIG|SETTINGS_INVALID/.test(text))
-    return 'Cấu hình chưa hợp lệ. Kiểm tra từ khóa và mục tiêu tối thiểu.';
-  if (/NO_RESULTS|RESULTS_UNAVAILABLE/.test(text))
-    return 'Chưa có dữ liệu để xuất. Hãy đợi lượt thu thập kết thúc.';
-  if (/XLSX_CELL_TEXT_TOO_LONG/.test(text))
-    return 'Một bài viết vượt giới hạn ký tự của ô Excel. Chọn Lưu dữ liệu gốc để giữ nguyên toàn bộ nội dung.';
-  if (/GEMINI_API_KEY_MISSING|MODEL_AUTHENTICATION|MODEL_PERMISSION/.test(text))
-    return 'Chưa kết nối được dịch vụ phân tích. Kiểm tra thiết lập kết nối trên máy rồi mở lại FindLink.';
   const modelPause = modelPauseMessage(text);
   if (modelPause) return modelPause;
-  if (/MODEL_NOT_AUTHORIZED/.test(text))
-    return 'Lượt cũ chưa dùng được với bộ lọc hiện tại. Hãy tạo yêu cầu mới để lọc lại bài đã lưu.';
-  if (/MODEL_NOT_AVAILABLE/.test(text))
-    return 'Dịch vụ phân tích chưa khả dụng với tài khoản của bạn. Bạn vẫn có thể dùng Không lọc; bài đã tìm được vẫn được lưu.';
+  if (/DISCOVERY_BUSY/.test(text)) return 'Đang bắt đầu lượt tìm bài, bạn chờ một chút nhé.';
+  if (/CAMPAIGN_INTENT_UNRESOLVED|DRAFT_REQUIRED/.test(text)) return 'Hãy trả lời câu hỏi làm rõ hoặc bấm Bắt đầu thu thập lại nhé.';
+  if (/CAMPAIGN_ANSWER_INVALID/.test(text)) return 'Hãy điền câu trả lời trước khi bấm gửi nhé.';
+  if (/CAMPAIGN_SEMANTIC_VALIDATION_FAILED/.test(text)) return 'Chưa tạo được danh sách từ khóa phù hợp. Bạn bấm Thử lại kế hoạch nhé.';
+  if (/RETAINED_/.test(text))
+    return 'Chưa lọc lại được dữ liệu cũ đã chọn. Hãy kiểm tra lại hoặc tạo lượt thu mới nhé.';
+  if (/DRAFT_PLAN_COMMITTED/.test(text))
+    return 'Yêu cầu này đã được dùng cho lượt trước. Bạn có thể bấm Tiếp tục, hoặc sửa nội dung ở Bước 1 để chạy lượt mới.';
+  if (/DRAFT_PREPARATION_INTERRUPTED|DRAFT_PREPARATION_INCOMPLETE/.test(text))
+    return 'Lần chuẩn bị trước bị gián đoạn. Bạn bấm Thử lại kế hoạch nhé.';
+  if (/DRAFT_CONFIG_MISMATCH|DRAFT_CONFIG_CHANGED|DRAFT_REVISION|DRAFT_STATE|DRAFT_NOT_AVAILABLE|DRAFT_ALREADY_STARTED/.test(text))
+    return 'Nội dung tìm kiếm vừa thay đổi. Bạn bấm Bắt đầu thu thập lại để cập nhật nhé.';
+  if (/DRAFT_UNSUPPORTED|PRESET_UNSUPPORTED|CLASSIFIER_POLICY_UNSUPPORTED|PLANNER_POLICY_UNSUPPORTED|PLANNER_RECIPE_MISMATCH|CAMPAIGN_FILTER_UPGRADE_REQUIRED|FILTER_RECIPE_MISMATCH/.test(text))
+    return 'Yêu cầu cũ không còn khớp phiên bản mới. Bạn hãy chạy một lượt thu mới nhé.';
+  if (/CRITERIA|CAMPAIGN_PLAN_INVALID|CAMPAIGN_INVALID|PRESET_.*INVALID/.test(text))
+    return 'Nội dung yêu cầu chưa hợp lệ. Hãy kiểm tra lại chữ đã nhập ở Bước 1.';
+  if (/MODEL_INVALID|MODEL_SCHEMA|COMPILE|CAMPAIGN_COMPILATION/.test(text))
+    return 'Hệ thống AI vừa trả kết quả chưa đúng định dạng. Bạn bấm thử lại giúp nhé.';
+  if (/AUTHENTICATION_REQUIRED|LOGIN_REQUIRED|NOT_AUTHENTICATED|PROFILE_NOT_AUTHENTICATED/.test(text))
+    return 'Tài khoản Facebook hoặc Threads đã bị đăng xuất. Bạn quay lại Bước 2 đăng nhập lại rồi chạy tiếp nhé.';
+  if (/PROFILE_NOT_FOUND|PROFILE_INPUT_INVALID|PROFILE_REMOVE_UNSUPPORTED/.test(text))
+    return 'Không tìm thấy tài khoản mạng xã hội bạn vừa chọn. Hãy chọn lại ở Bước 2.';
+  if (/SESSION_RECOVERY_REQUIRED|SESSION_SAVE_FAILED|PERSISTENCE/.test(text))
+    return 'Không lưu được đăng nhập Facebook/Threads. Hãy tắt app rồi mở lại nhé.';
+  if (/RUN_ACTIVE|RUN_IN_PROGRESS|COLLECTOR_BUSY|COLLECTION_BUSY/.test(text))
+    return 'Đang có một lượt tìm bài chạy dở. Bạn bấm Dừng trước rồi hãy chạy lượt mới nhé.';
+  if (/CONFIG_INVALID|INVALID_CONFIG|SETTINGS_INVALID/.test(text))
+    return 'Thông tin ở Bước 1 chưa hợp lệ. Hãy kiểm tra lại nội dung và số bài muốn nhận.';
+  if (/NO_RESULTS|RESULTS_UNAVAILABLE/.test(text))
+    return 'Chưa có bài viết nào để tải về. Hãy đợi tìm xong bài rồi tải Excel nhé.';
+  if (/XLSX_CELL_TEXT_TOO_LONG/.test(text))
+    return 'Có bài viết quá dài vượt giới hạn của Excel. Bạn chọn Lưu dữ liệu gốc (.json) để tải đủ nhé.';
+  if (/GEMINI_API_KEY_MISSING|MODEL_AUTHENTICATION|MODEL_PERMISSION|MODEL_NOT_AUTHORIZED|MODEL_NOT_AVAILABLE/.test(text))
+    return 'Hệ thống lọc bài AI đang tạm gián đoạn. Nhắn cho hỗ trợ FindLink để kiểm tra giúp bạn nhé.';
   if (/MODEL_BUDGET/.test(text))
-    return 'Đã chạm ngân sách AI của lượt này. Dữ liệu đã thu vẫn được giữ để xem và xuất.';
+    return 'Hết credits! Bạn đã dùng hết credits trong tuần này';
   if (/MODEL_BILLING|MODEL_DAILY_QUOTA|MODEL_HTTP_429/.test(text))
-    return 'Dịch vụ AI đang hết số dư hoặc giới hạn lượt gọi. Dữ liệu được giữ; có thể tiếp tục khi dịch vụ sẵn sàng.';
-  if (/CAMPAIGN_FILTER_UPGRADE_REQUIRED|FILTER_RECIPE_MISMATCH/.test(text))
-    return 'Bộ lọc đã lưu không khớp phiên bản hiện tại. Dữ liệu vẫn được giữ; hãy tạo lượt mới để dùng bộ lọc hiện tại.';
+    return 'Hệ thống AI đang quá tải hoặc hết hạn mức. Bạn chờ ít phút rồi bấm Tiếp tục nhé.';
   return fallback;
 }
 
@@ -309,7 +293,12 @@ function updateControls() {
     modelBudget.max = '300000';
   }
   collectComments.disabled ||= mode === 'OFF';
-  setText('filter-mode-help', { OFF: 'Lấy bài đã tìm được, chưa đánh giá; không gọi AI.', CONSISTENT: 'Tìm rộng cả bối cảnh, sở thích và cơ hội gián tiếp; loại quảng cáo và bài lạc đề.', STANDARD: 'Giữ nhu cầu, vấn đề, tâm sự, mong muốn, trải nghiệm và thảo luận liên quan.', QUALITY: 'Chỉ giữ bài có căn cứ rõ ràng, đáp ứng đúng yêu cầu và có giá trị cụ thể cho mục tiêu tìm kiếm.' }[mode]);
+  setText('filter-mode-help', {
+    OFF: 'Lưu thẳng tất cả bài tìm theo từ khóa bạn gõ, không dùng AI đọc lọc.',
+    CONSISTENT: 'Lấy hầu hết bài có liên quan tới chủ đề, kể cả quảng cáo và seeding; chỉ bỏ bài hoàn toàn lạc đề.',
+    STANDARD: 'Lấy rộng các bài có nhu cầu, tâm sự, sở thích và bối cảnh liên quan; bỏ bài quảng cáo và lạc đề.',
+    QUALITY: 'Chọn lọc gọn các bài hỏi gợi ý, nhu cầu, vấn đề, mong muốn, trải nghiệm và thảo luận thật; bỏ quảng cáo và lạc đề.',
+  }[mode]);
   const money = state?.spending;
   const machineControls = element('machine-spend-controls');
   if (weeklyUsd !== null && managedStatus && managedStatus.state !== 'UNAVAILABLE') {
@@ -519,47 +508,47 @@ function renderAccounts() {
 }
 
 const reasonLabels: Record<string, string> = {
-  TARGET_REACHED: 'Đã đạt mục tiêu tối thiểu.',
-  QUERY_BUDGET_COMPLETE: 'Đã hết phạm vi tìm kiếm hiện tại; nguồn có thể chưa đạt mục tiêu.',
-  REPLAY_BUDGET_REACHED: 'Đã chạm giới hạn quay lại vị trí tìm kiếm trước. Các bài đã thu và phần việc còn lại được giữ.',
-  QUERIES_COMPLETE: 'Đã duyệt hết từ khóa.',
-  RAW_BUDGET_REACHED: 'Đã tìm đủ số bài tối đa bạn đặt.',
-  STORAGE_RUN_BYTES_REACHED: 'Đã chạm giới hạn dung lượng của lượt thu. Dữ liệu đã lưu được giữ lại.',
-  STORAGE_DISK_RESERVE_REACHED: 'Ổ đĩa không còn đủ dung lượng dự phòng. Giải phóng dung lượng rồi chọn Tiếp tục.',
-  STORAGE_BACKLOG_BYTES_REACHED: 'Đang chờ bộ lọc xử lý dữ liệu đã lưu trước khi thu thêm.',
-  STORAGE_MEASUREMENT_FAILED: 'Chưa kiểm tra được dung lượng lưu trữ. Kiểm tra thư mục dữ liệu và ổ đĩa trước khi tiếp tục.',
-  STORAGE_SCAN_UNSTABLE: 'Thư mục dữ liệu đang thay đổi liên tục nên chưa đo được dung lượng. Lượt thu đã dừng, dữ liệu đã lưu được giữ lại.',
-  STORAGE_SCAN_LIMIT: 'Thư mục lượt thu vượt giới hạn kiểm tra dung lượng. Cần kiểm tra thư mục trước khi tiếp tục.',
-  STORAGE_BACKLOG_SNAPSHOT_MISSING: 'Một phần dữ liệu chờ lọc chưa đọc được. Lượt thu đã dừng để kiểm tra dữ liệu đã lưu.',
-  INTENT_TARGET_REACHED: 'Đã đạt mục tiêu bài phù hợp.',
-  MODEL_PAUSED: 'Bộ lọc đang tạm dừng; dữ liệu và hàng chờ được giữ lại.',
-  EVALUATION_REFRESH_REQUIRED: 'Cần đánh giá lại theo bộ lọc hiện tại. Chọn Tiếp tục để xử lý các bài đã lưu.',
-  RETAINED_INPUT_COMPLETE: 'Đã xử lý hết phần dữ liệu đã chọn; số bài phù hợp có thể chưa đạt mục tiêu.',
-  RESULTS_STALE_EVALUATION_CONTEXT: 'Kết quả cần được cập nhật theo bộ lọc hiện tại.',
-  SOURCE_EXHAUSTED: 'Không còn kết quả tiếp theo trong các truy vấn đã chạy.',
-  NO_PROGRESS: 'Không tìm thêm được bài mới.',
-  NO_NEW_BATCHES: 'Không tìm thêm được bài mới.',
-  USER_STOP: 'Đã dừng theo yêu cầu.',
-  WINDOW_CLOSED: 'Cửa sổ tài khoản đã đóng.',
-  TARGET_CLOSED: 'Cửa sổ tài khoản đã đóng.',
-  ACCOUNT_BARRIER: 'Tài khoản cần thao tác hoặc đăng nhập lại.',
-  RUN_DEADLINE: 'Đã hết thời gian thu thập.',
-  DEADLINE: 'Đã hết thời gian thu thập.',
-  NAVIGATION_TIMEOUT: 'Trang mạng xã hội tải quá lâu.',
-  RENDERER_OOM: 'Trình duyệt tìm kiếm tạm thiếu bộ nhớ. Dữ liệu đã tìm được vẫn được lưu; đóng bớt ứng dụng rồi chọn Tiếp tục.',
-  RENDERER_CRASHED: 'Cửa sổ tìm kiếm bị gián đoạn bất ngờ. Dữ liệu đã tìm được vẫn được lưu; bạn có thể chọn Tiếp tục.',
-  AUTHENTICATION_REQUIRED: 'Cần đăng nhập lại tài khoản.',
-  LOGIN_REQUIRED: 'Cần đăng nhập lại tài khoản.',
-  APP_SHUTDOWN: 'Ứng dụng đã đóng trong khi thu thập.',
-  APP_INTERRUPTED: 'Ứng dụng đã đóng trong khi thu thập; dữ liệu đã lưu được giữ lại.',
-  SESSION_SAVE_FAILED: 'Không lưu được phiên tài khoản. Bài viết đã thu vẫn được giữ.',
+  TARGET_REACHED: 'Đã tìm đủ số bài bạn cần.',
+  QUERY_BUDGET_COMPLETE: 'Đã tìm xong tất cả các nhóm từ khóa hiện có.',
+  REPLAY_BUDGET_REACHED: 'Đã tìm hết các bài mới ở vị trí hiện tại. Bài đã tìm được vẫn được giữ.',
+  QUERIES_COMPLETE: 'Đã tìm hết tất cả từ khóa.',
+  RAW_BUDGET_REACHED: 'Đã tìm đủ lượng bài tối đa của lượt này.',
+  STORAGE_RUN_BYTES_REACHED: 'Ổ đĩa tạm đầy cho lượt này. Các bài đã tìm được vẫn được lưu an toàn.',
+  STORAGE_DISK_RESERVE_REACHED: 'Ổ đĩa máy tính đang sắp hết chỗ trống. Bạn dọn bớt bộ nhớ rồi bấm Tiếp tục nhé.',
+  STORAGE_BACKLOG_BYTES_REACHED: 'Đang chờ lọc bớt bài đã tìm được trước khi tìm tiếp.',
+  STORAGE_MEASUREMENT_FAILED: 'Chưa kiểm tra được chỗ trống ổ đĩa. Hãy thử lại sau.',
+  STORAGE_SCAN_UNSTABLE: 'Thư mục lưu bài đang bận. Bạn bấm Tiếp tục để chạy lại nhé.',
+  STORAGE_SCAN_LIMIT: 'Thư mục lưu bài đang có quá nhiều tệp. Hãy tạo một Project mới để chạy gọn hơn nhé.',
+  STORAGE_BACKLOG_SNAPSHOT_MISSING: 'Một phần bài chờ lọc bị gián đoạn khi lưu. Các bài đã lọc xong vẫn còn nguyên.',
+  INTENT_TARGET_REACHED: 'Đã tìm đủ số bài phù hợp bạn cần!',
+  MODEL_PAUSED: 'Bộ lọc AI vừa tạm dừng. Toàn bộ bài đã tìm được vẫn được lưu an toàn.',
+  EVALUATION_REFRESH_REQUIRED: 'Bộ lọc vừa được cập nhật. Bạn bấm Tiếp tục để lọc lại các bài đã lưu nhé.',
+  RETAINED_INPUT_COMPLETE: 'Đã lọc xong toàn bộ dữ liệu cũ bạn chọn.',
+  RESULTS_STALE_EVALUATION_CONTEXT: 'Kết quả cần được lọc lại theo mức lọc mới.',
+  SOURCE_EXHAUSTED: 'Đã tìm hết bài viết hiện có cho các từ khóa này.',
+  NO_PROGRESS: 'Không thấy thêm bài viết mới nào nữa.',
+  NO_NEW_BATCHES: 'Không thấy thêm bài viết mới nào nữa.',
+  USER_STOP: 'Bạn đã bấm dừng.',
+  WINDOW_CLOSED: 'Cửa sổ mạng xã hội vừa bị đóng.',
+  TARGET_CLOSED: 'Cửa sổ mạng xã hội vừa bị đóng.',
+  ACCOUNT_BARRIER: 'Facebook hoặc Threads yêu cầu đăng nhập lại hoặc xác minh. Bạn quay lại Bước 2 mở tài khoản kiểm tra nhé.',
+  RUN_DEADLINE: 'Đã chạy hết thời gian tối đa của một lượt. Bạn có thể tải bài hoặc bấm Tiếp tục.',
+  DEADLINE: 'Đã chạy hết thời gian tối đa của một lượt. Bạn có thể tải bài hoặc bấm Tiếp tục.',
+  NAVIGATION_TIMEOUT: 'Mạng xã hội đang tải quá chậm. Bạn chờ một chút rồi bấm Tiếp tục nhé.',
+  RENDERER_OOM: 'Máy tính tạm thiếu bộ nhớ (RAM). Bạn đóng bớt tab trình duyệt hoặc phần mềm nặng rồi bấm Tiếp tục nhé.',
+  RENDERER_CRASHED: 'Cửa sổ tìm bài vừa bị gián đoạn bất ngờ. Bài đã tìm vẫn còn nguyên, bạn bấm Tiếp tục là chạy tiếp được.',
+  AUTHENTICATION_REQUIRED: 'Tài khoản Facebook hoặc Threads bị đăng xuất. Bạn vào Bước 2 đăng nhập lại nhé.',
+  LOGIN_REQUIRED: 'Tài khoản Facebook hoặc Threads bị đăng xuất. Bạn vào Bước 2 đăng nhập lại nhé.',
+  APP_SHUTDOWN: 'Ứng dụng vừa được đóng khi đang tìm bài.',
+  APP_INTERRUPTED: 'Ứng dụng vừa bị tắt ngang khi đang chạy; các bài đã tìm vẫn được lưu lại.',
+  SESSION_SAVE_FAILED: 'Không lưu được đăng nhập Facebook/Threads. Bài đã tìm vẫn được giữ nguyên.',
   PARTIAL_SOURCE_STOPPED: 'Đã dừng sớm sau khi thu được một phần bài; dữ liệu đã được lưu.',
-  INTERRUPTED: 'Lượt thu trước bị gián đoạn.'
+  INTERRUPTED: 'Lượt tìm trước bị gián đoạn giữa chừng.'
 };
 function reasonText(reason: string | null) {
   if (!reason) return '';
   if (reason === 'RESOURCE_MEMORY_WAIT') return memoryPauseMessage;
-  return modelPauseMessage(reason) || reasonLabels[reason] || (reason.startsWith('STORAGE_') ? 'Không đọc hoặc lưu được dữ liệu. Kiểm tra dung lượng còn trống trên máy.' : 'Lượt này gặp lỗi. Bài đã tìm được vẫn được lưu; bạn có thể thử tiếp tục.');
+  return modelPauseMessage(reason) || reasonLabels[reason] || (reason.startsWith('STORAGE_') ? 'Ổ đĩa máy tính đang thiếu chỗ trống. Bạn dọn bớt rồi bấm Tiếp tục nhé.' : 'Quá trình tìm bài vừa gặp trục trặc nhỏ. Bài đã tìm được vẫn được lưu; bạn có thể bấm Tiếp tục.');
 }
 const coverageLabels: Record<string, string> = {
   NOT_ATTEMPTED: 'Chưa có lượt kiểm tra bình luận', PARTIAL: 'Đã đọc một phần bình luận',
@@ -769,19 +758,19 @@ function renderOpportunities() {
   element('preview-wrapper').hidden = true; element('empty-result').hidden = true;
   const counts = opportunity.counts;
   const weeklyUsd = weeklyCapUsd();
-  const displayBudgetUsd = weeklyUsd !== null ? Math.min(opportunity.budgetUsd, weeklyUsd) : opportunity.budgetUsd;
-  setText('result-count', number(opportunity.targetCount ?? counts.suitable) + ' / ' + number(opportunity.totalTarget) + (opportunity.filterMode === 'OFF' ? ' BÀI CHƯA ĐÁNH GIÁ' : ' BÀI ĐƯỢC NHẬN'));
-  setText('opportunity-summary', number(counts.raw) + ' bài đã tìm · ' + number(counts.comments) + ' bình luận'
-    + (counts.pending ? ' · ' + number(counts.pending) + (opportunity.filterMode === 'OFF' ? ' bài chưa đánh giá' : ' bài chưa có kết luận') : '')
+  setText('result-count', number(opportunity.targetCount ?? counts.suitable) + ' / ' + number(opportunity.totalTarget) + (opportunity.filterMode === 'OFF' ? ' BÀI CHƯA LỌC' : ' BÀI PHÙ HỢP'));
+  setText('opportunity-summary', number(counts.raw) + ' bài đã tìm'
+    + (counts.pending ? ' · ' + number(counts.pending) + (opportunity.filterMode === 'OFF' ? ' bài chưa lọc' : ' bài chưa lọc xong') : '')
     + ' · Đã dùng ' + formatCredits(opportunity.costUsd)
-    + (opportunity.usageUnknown ? ' · Tối đa ' + formatCredits(opportunity.costUpperUsd) : '') + ' / ' + formatCredits(displayBudgetUsd)
-    + (opportunity.resultPolicy === 'GLOBAL_FIRST_QUALIFIED' || opportunity.evaluationPolicy === 'GOAL_EVIDENCE' ? '' : ' · Kết quả cũ: cần lọc lại để áp dụng cách đánh giá mới.'));
+    + (opportunity.usageUnknown ? ' · Tối đa ' + formatCredits(opportunity.costUpperUsd) : '')
+    + (weeklyUsd !== null ? ' / ' + formatCredits(weeklyUsd) : '')
+    + (opportunity.resultPolicy === 'GLOBAL_FIRST_QUALIFIED' || opportunity.evaluationPolicy === 'GOAL_EVIDENCE' ? '' : ' · Kết quả cũ: hãy chạy lượt mới để áp dụng bộ lọc hiện tại.'));
   if (opportunity.commentsPending) element('opportunity-summary').textContent += ' · ' + number(opportunity.commentsPending) + ' bài chờ đọc bình luận';
   if (opportunity.commentsFailed) element('opportunity-summary').textContent += ' · ' + number(opportunity.commentsFailed) + ' bài lỗi khi đọc bình luận';
-  if (opportunity.previouslyDelivered) element('opportunity-summary').textContent += ' · ' + number(opportunity.previouslyDelivered) + ' bài đã giao trước đây (không tính lại)';
-  if (opportunity.shortfallWarning) element('opportunity-summary').textContent += ' · Có thể chưa tìm đủ số bài phù hợp bạn muốn nhận.';
-  if (opportunity.extraCount) element('opportunity-summary').textContent += ' · ' + number(opportunity.extraCount) + ' bài dư ngoài chỉ tiêu (xem trong bản xuất tất cả)';
-  if (opportunity.phase === 'MODEL_PAUSED') element('opportunity-summary').append(document.createTextNode(' · Đã tạm dừng lọc. ' + reasonText(opportunity.lastError)));
+  if (opportunity.previouslyDelivered) element('opportunity-summary').textContent += ' · ' + number(opportunity.previouslyDelivered) + ' bài đã có ở lượt trước';
+  if (opportunity.shortfallWarning) element('opportunity-summary').textContent += ' · Có thể chưa tìm đủ số bài bạn muốn nhận.';
+  if (opportunity.extraCount) element('opportunity-summary').textContent += ' · ' + number(opportunity.extraCount) + ' bài tìm thêm (xem trong bản xuất tất cả)';
+  if (opportunity.phase === 'MODEL_PAUSED') element('opportunity-summary').append(document.createTextNode(' · ' + reasonText(opportunity.lastError)));
   const detail = opportunity.assessmentDetails;
   const pendingReasons: Array<[number, string]> = detail ? [
     [detail.queued, active() && opportunity.phase !== 'MODEL_PAUSED' ? 'bài đang lọc hoặc chờ lượt lọc' : 'bài còn trong hàng chờ lọc'],
@@ -806,7 +795,7 @@ function renderOpportunities() {
   const action = state?.run?.state === 'STOPPING' ? 'Đang dừng và lưu các bài đã tìm.'
     : resourceNotice ? resourceNotice
     : state?.run?.platforms.some(platform => platform.reason === 'RESOURCE_MEMORY_WAIT') ? memoryPauseMessage
-    : opportunity.phase === 'MODEL_PAUSED' ? 'Bộ lọc đang tạm dừng.'
+    : opportunity.phase === 'MODEL_PAUSED' ? (reasonText(opportunity.lastError) || 'Bộ lọc đang tạm dừng.')
       : active() ? retained ? (retained.status === 'IMPORTED' ? 'Đang lọc lại bài đã lưu.' : 'Đang đọc dữ liệu đã lưu.')
         : opportunity.phase === 'PROCESSING' ? 'Đã tìm xong. Đang lọc các bài đã lưu.'
           : opportunity.filterMode === 'OFF' ? 'Đang tìm và lưu bài viết.' : 'Đang tìm và lọc bài viết.'
@@ -1100,12 +1089,6 @@ for (const closeBtn of document.querySelectorAll<HTMLButtonElement>('[data-dismi
     target.hidden = true;
   });
 }
-const settingsToggle = element<HTMLButtonElement>('advanced-settings-toggle');
-settingsToggle.addEventListener('click', () => {
-  const settings = element('advanced-settings'), open = settings.hidden;
-  settings.hidden = !open;
-  settingsToggle.setAttribute('aria-expanded', String(open));
-});
 window.addEventListener('focus', () => { void refresh(); });
 void refresh();
 window.setInterval(() => { void refresh(); }, 2000);
