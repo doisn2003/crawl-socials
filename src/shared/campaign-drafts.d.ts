@@ -86,6 +86,8 @@ export interface ExternalPlanQueryInput {
   text: string;
   family?: 'REQUEST' | 'EXPERIENCE' | 'COMPARISON' | 'PROBLEM' | 'USE_CASE' | 'BROAD';
   platforms?: ('facebook' | 'threads')[];
+  /** Optional Round-1 search priority (1..100, higher runs earlier and fills Core slots first). */
+  priority?: number;
 }
 export interface ExternalPlanInput {
   /** Keywords/queries produced by the external Desktop AI (plain strings or structured objects). */
@@ -105,6 +107,10 @@ export interface ExternalPlanInput {
   assumptions?: string[];
   /** Custom 4-tier lead ranking preferences authored by the Desktop AI. */
   ranking?: import('./lead-ranking.js').LeadRankingPreferences;
+  /** Zero-cost local pre-filter applied before rawCap counting and AI classification. */
+  localPrefilter?: import('../domain/local-prefilter.js').LocalPrefilterConfig;
+  /** Multi-profile query distribution policy (defaults to Core-Shared+Sharded on Facebook, Sharded on Threads). */
+  distribution?: import('../domain/query-distribution.js').QueryDistributionPreferences;
   /** Optional platform filter when starting; defaults to all authenticated platforms. */
   platforms?: ('facebook' | 'threads')[];
   /** Whether to immediately start collection after importing (default false for plan, true for start). */

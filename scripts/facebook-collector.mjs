@@ -159,9 +159,6 @@ export async function runFacebookCollector({config,host,profileId,onProgress=()=
    quiet=busy?0:quiet+1;if(quiet>=2)return;
    await sleep(100);
   }
-  const finalState=observer?.snapshot();
-  const activeWork=activeReads||pending.size||(finalState?.queuedResults??0)||(finalState?.activeReads??0);
-  if(finish&&!activeWork){event({event:'CAPTURE_DRAIN_PARTIAL',pending_requests:finalState?.pendingRequests??0});return;}
   throw new Error('CAPTURE_DRAIN_TIMEOUT');
  }
  async function close(){closing=true;activeQuery=null;manager.stopAll();if(!wc.isDestroyed()){wc.debugger.removeListener('message',onRequest);if(onRendererGone)wc.removeListener?.('render-process-gone',onRendererGone);}await timed(Promise.allSettled([...readers,...pending.values()]),12000,'CAPTURE_DRAIN_TIMEOUT');await timed(host.close(profile.id),60000,'SESSION_FLUSH_TIMEOUT');profileClosed=true;}

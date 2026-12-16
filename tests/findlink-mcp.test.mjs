@@ -83,6 +83,10 @@ test('findlink-mcp.mjs serves MCP tools, /findlink prompt, and calls local bridg
     const tools = await client.rpc('tools/list');
     const toolNames = tools.result.tools.map(t => t.name);
     assert.deepEqual(toolNames, ['findlink_get_context', 'findlink_start_crawl', 'findlink_preview_plan']);
+    const startSchema = tools.result.tools.find(t => t.name === 'findlink_start_crawl').inputSchema.properties;
+    assert.ok(startSchema.localPrefilter, 'MCP schema must expose localPrefilter');
+    assert.ok(startSchema.distribution, 'MCP schema must expose distribution');
+    assert.ok(startSchema.queries.items.oneOf[1].properties.priority, 'MCP schema must expose queries[].priority');
 
     const prompts = await client.rpc('prompts/list');
     assert.equal(prompts.result.prompts[0].name, 'findlink');

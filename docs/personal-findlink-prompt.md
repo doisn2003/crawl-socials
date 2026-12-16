@@ -47,12 +47,19 @@ Xuất DUY NHẤT 1 khối code ```json hợp lệ theo đúng schema sau để 
     "preferConsumerActor": true,
     "notes": "<1 câu giải thích ưu tiên xếp hạng>"
   },
+  "localPrefilter": {
+    "excludeTerms": ["<cụm từ chắc chắn lạc đề cần chặn ở 0 đồng>"],
+    "requireAnyTermsByPlatform": { "threads": ["<từ neo ngành bắt buộc trên Threads>"] },
+    "exemptIfContains": ["<cụm bảo vệ người mua thật>"]
+  },
   "queries": [
-    { "text": "<từ khóa 2-5 từ>", "family": "REQUEST" }
+    { "text": "<từ khóa 2-5 từ>", "family": "REQUEST", "platforms": ["facebook", "threads"], "priority": 95 }
   ]
 }
 
 Lưu ý:
 - Giá trị family chỉ được là một trong: "REQUEST", "EXPERIENCE", "COMPARISON", "PROBLEM", "USE_CASE", "BROAD".
+- Gắn priority (1..100): nhóm hỏi mua trực tiếp + mẫu sản phẩm cụ thể đặt 85–100 (vào Top 40 Core Facebook), so sánh 75–84, kinh nghiệm 55–74, mở rộng 40–54.
+- Tách nền tảng: từ khóa rộng dễ nhiễu chéo ngành chỉ gắn ["facebook"]; từ khóa có ["threads"] phải chứa từ neo rõ của ngành.
 - Không được cắt bớt danh sách queries: xuất đầy đủ toàn bộ từ khóa đã chốt trong Pha 1.
 ```

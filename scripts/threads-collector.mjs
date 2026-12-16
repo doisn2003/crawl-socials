@@ -142,9 +142,6 @@ export async function runThreadsCollector({config,host,profileId,onProgress=()=>
    quiet=busy?0:quiet+1;if(quiet>=2)return;
    await sleep(100);
   }
-  const finalState=observer?.snapshot();
-  const activeWork=reads||pending.size||(finalState?.queuedResults??0)||(finalState?.activeReads??0);
-  if(finish&&!activeWork){event({event:'CAPTURE_DRAIN_PARTIAL',pending_requests:finalState?.pendingRequests??0});return;}
   throw Error('CAPTURE_DRAIN_TIMEOUT');
  }
  try{

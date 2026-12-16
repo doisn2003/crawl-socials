@@ -258,3 +258,81 @@ test('modern STANDARD config saves with empty prompt, uiConfig overrides fresh l
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('importExternalPlan sorts explicit priorities for Round 1, persists localPrefilter & distribution, and scores Round-1 queryPriority', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'findlink-ext-priority-'));
+  const observedPriorities: Record<string, number> = {};
+  const observedOrder: string[] = [];
+  const service = createProductionService({
+    directory: dir,
+    version: '0.4.0-personal-test',
+    host: fakeHost(),
+    collectConversation: async () => ({}),
+    createOpportunity: async value => {
+      const { createOpportunityPipeline } = await import('../src/application/opportunity-pipeline.js');
+      return createOpportunityPipeline({ ...value, gateway: forbiddenGateway });
+    },
+    async collect(value) {
+      if (value.platform === 'facebook') {
+        observedOrder.push(...(value.config.queries as string[]));
+        for (const q of value.config.queries as string[]) {
+          observedPriorities[q] = value.queryPriority?.(q) ?? 0;
+        }
+      }
+      return { stop_reason: 'TARGET_REACHED', session_flush: 'OK', summary: { unique: 0 } };
+    },
+  });
+
+  try {
+    service.saveConfig({
+      schemaVersion: 2,
+      filterPercent: 50,
+      keywords: [],
+      minimumPosts: 200,
+      opportunity: {
+        enabled: true,
+        filterMode: 'STANDARD',
+        languageScope: 'VIETNAMESE',
+        timeRange: '1W',
+        prompt: '',
+        brandContext: '',
+        totalTarget: 200,
+        rawCap: 5000,
+        budgetUsd: 3,
+        commentsEnabled: false,
+      },
+    });
+
+    const state = await service.importExternalPlan({
+      sourceClient: 'antigravity',
+      prompt: 'Tìm người hỏi mua ô tô cũ mới',
+      topic: 'Hỏi mua ô tô',
+      queries: [
+        { text: 'tâm sự nuôi ô tô', family: 'BROAD', platforms: ['facebook'], priority: 40 },
+        { text: 'mua vios cũ', family: 'REQUEST', platforms: ['facebook', 'threads'], priority: 98 },
+        { text: 'so sánh cx5 và crv', family: 'COMPARISON', platforms: ['facebook', 'threads'], priority: 85 },
+      ],
+      localPrefilter: {
+        excludeTerms: ['hẻm ô tô', 'sổ hồng riêng'],
+        requireAnyTermsByPlatform: { threads: ['ô tô', 'vios', 'cx5', 'crv'] },
+        exemptIfContains: ['mua ô tô'],
+      },
+      distribution: { mode: 'CORE_SHARED_SHARDED', facebookCoreSharedCount: 40 },
+      autoStart: true,
+    });
+    await service.settled();
+
+    // Highest explicit priority sorted to the front for Top-40 Core & Round-1 execution.
+    assert.deepEqual(observedOrder, ['mua vios cũ', 'so sánh cx5 và crv', 'tâm sự nuôi ô tô']);
+    assert.ok(observedPriorities['mua vios cũ']! > observedPriorities['so sánh cx5 và crv']!);
+    assert.ok(observedPriorities['so sánh cx5 và crv']! > observedPriorities['tâm sự nuôi ô tô']!);
+
+    const oppDir = join(dir, 'collections', state.run!.id, 'opportunity');
+    assert.equal(existsSync(join(oppDir, 'query-priorities.json')), true);
+    assert.equal(existsSync(join(oppDir, 'local-prefilter.json')), true);
+    assert.equal(existsSync(join(oppDir, 'query-distribution.json')), true);
+  } finally {
+    await service.shutdown();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

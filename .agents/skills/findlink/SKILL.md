@@ -29,9 +29,17 @@ Gọi tool MCP `findlink_get_context` trước tiên.
 - Nếu trả về `FINDLINK_NOT_RUNNING` hoặc `FINDLINK_UNREACHABLE`: nhắc người dùng mở `FindLink` bản personal trước (vẫn có thể lập bộ từ khóa trước nếu họ muốn).
 - Ghi nhận: tên Project đang mở, `filterMode` (`OFF` / `CONSISTENT` / `STANDARD` / `QUALITY`), `timeRange`, `totalTarget`, `rawCap`, và danh sách nền tảng đã đăng nhập (`authenticatedPlatforms`).
 
-### Bước 2: Sinh bộ từ khóa khủng (120–300+ từ khóa, tối đa 1.000)
+### Bước 2: Sinh bộ từ khóa khủng (120–300+ từ khóa, tối đa 1.000) — Xếp Ưu Tiên & Tách Nền Tảng Thông Minh
 Không bị trói buộc như planner mặc định — hãy **bung toàn bộ kiến thức thị trường Việt Nam**:
 - Mỗi từ khóa là **cụm neo tìm kiếm ngắn 2–5 từ tiếng Việt tự nhiên**, không dấu hỏi dài dòng, không trùng lặp.
+- **Gắn `priority` (1–100) rõ ràng cho Vòng 1 & Top 40 Core Facebook:**
+  - `priority: 90–100` (Top 40 Core chạy chung mọi tài khoản Facebook để phủ toàn bộ nhóm kín): câu hỏi mua trực tiếp + mẫu sản phẩm/phân khúc phổ biến nhất.
+  - `priority: 75–89`: so sánh lựa chọn (`A hay B`), hỏi địa chỉ uy tín, tư vấn chọn dòng.
+  - `priority: 55–74`: kinh nghiệm mua cũ, check lỗi, chi phí nuôi, trải nghiệm.
+  - `priority: 40–54`: tâm sự/dự định/mở rộng (`BROAD`).
+- **Tách nền tảng thông minh (`platforms`) để tối ưu độ sạch trên Threads:**
+  - **Threads** tìm theo cơ chế khớp lỏng (OR) nên dễ nhiễu chéo ngành → **chỉ gán `threads` cho từ khóa có từ neo rõ ràng của ngành** (tên sản phẩm/dòng xe/cụm chủ đề cụ thể).
+  - Các từ khóa tài chính/lương/vay/ngân sách rộng hoặc dễ dính ngành khác (như bất động sản) → **chỉ gán `platforms: ["facebook"]`**!
 - Phủ tối thiểu **12–20 họ truy vấn đa góc độ**, gắn đúng `family` (`REQUEST`, `EXPERIENCE`, `COMPARISON`, `PROBLEM`, `USE_CASE`, `BROAD`):
   1. **Tên dòng sản phẩm / mẫu mã / phân khúc cụ thể** phổ biến tại Việt Nam (ví dụ với xe PKL/150cc: `R15 v3 cũ`, `CBR150 lướt`, `MT15 cũ`, `GSX R150 cũ`, `Z400 cũ`, `Ninja 400 lướt`, `CB300R cũ`...).
   2. **Hỏi mua / tìm nguồn uy tín / xin địa chỉ** (`tìm mua ...`, `chỗ mua ... uy tín`, `nên mua ... ở đâu`).
@@ -60,6 +68,11 @@ Thiết kế bộ trường chi tiết để gửi kèm sang FindLink (khi `filt
   - `separateAdjacent`: luôn đặt `true` để tách bài `ADJACENT` xuống Tầng 4 riêng.
   - `preferCurrentTime`: `true`, `preferConsumerActor`: `true`.
   - `notes`: 1 câu ngắn tiếng Việt giải thích chiến lược xếp hạng.
+- `localPrefilter` *(bộ lọc thô 0 đồng chạy TRƯỚC `rawCap` và AI — cực kỳ quan trọng để tiết kiệm tiền model)*:
+  - `excludeTerms`: danh sách cụm từ chắc chắn lạc đề hay bị dính trùng từ (ví dụ với ô tô: `"hẻm ô tô"`, `"lộ ô tô"`, `"ô tô đỗ cửa"`, `"sổ hồng riêng"`, `"phòng ngủ"`, `"bán đất"`, `"cho thuê nhà"`, `"tuyển tài xế"`, `"xe máy điện"`...).
+  - `requireAnyTermsByPlatform.threads`: danh sách từ neo bắt buộc trên Threads (chỉ bài chứa ít nhất 1 từ neo ngành mới đi tiếp sang `rawCap` và Gemini).
+  - `exemptIfContains`: các cụm bảo vệ người mua thật (ví dụ `"mua ô tô"`, `"tư vấn mua xe ô tô"`, `"mua xe hơi"`) để không bao giờ lọc nhầm khách thật.
+- `distribution` *(tùy chọn — mặc định hệ thống tự áp dụng `CORE_SHARED_SHARDED` với Top 40 Core cho Facebook nếu có ≥2 nick và `SHARD_ALL` cho Threads)*.
 
 ### Bước 4: Trình bày cho người dùng duyệt & DỪNG LẠI
 Hiển thị ngắn gọn, dễ đọc:
@@ -74,7 +87,7 @@ Hiển thị ngắn gọn, dễ đọc:
 ## Pha 2 — Kích hoạt ngay khi nhận Hotkey `OK`
 
 Khi tin nhắn tiếp theo của người dùng là **`OK`** (chỉ 1 từ, không phân biệt hoa/thường):
-1. Gọi ngay tool **`findlink_start_crawl`** với toàn bộ kế hoạch vừa chốt (`queries`, `prompt`, `brandContext`, `topic`, `audience`, `needs`, `participation_intents`, `research_intents`, `inclusions`, `exclusions`, `required_geographies`, `preferred_geographies`, `assumptions`, `ranking`, `sourceClient: "antigravity"`).
+1. Gọi ngay tool **`findlink_start_crawl`** với toàn bộ kế hoạch vừa chốt (`queries`, `prompt`, `brandContext`, `topic`, `audience`, `needs`, `participation_intents`, `research_intents`, `inclusions`, `exclusions`, `required_geographies`, `preferred_geographies`, `assumptions`, `ranking`, `localPrefilter`, `sourceClient: "antigravity"`).
    - Không truyền `platforms` trừ khi người dùng đã dặn giới hạn nền tảng cụ thể.
 2. Kiểm tra kết quả trả về:
    - Nếu `ok: true`: báo ngắn gọn trong 3–4 dòng gồm `runId`, số từ khóa đã nạp, mức lọc, mốc thời gian và các nền tảng đang chạy -> **kết thúc nhiệm vụ ngay** (nhắc người dùng theo dõi và chủ động dừng trực tiếp trên giao diện FindLink).

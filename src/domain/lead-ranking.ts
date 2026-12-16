@@ -199,3 +199,49 @@ export function compareLeadRanks(
   if (a.tierOrder !== b.tierOrder) return a.tierOrder - b.tierOrder;
   return b.score - a.score;
 }
+
+export interface DuplicateGroupInfo {
+  groupId: string;
+  count: number;
+  isPrimary: boolean;
+}
+
+const MIN_DUPLICATE_TEXT_LENGTH = 40;
+
+function normalizeForDedup(text: string): string {
+  return text
+    .normalize('NFC')
+    .toLocaleLowerCase('vi')
+    .replace(/[^\p{L}\p{N}\s]/gu, ' ')
+    .replace(/\s+/gu, ' ')
+    .trim();
+}
+
+/**
+ * Identifies cross-group / cross-platform reposts sharing identical normalized text (>= 40 chars).
+ * Never deletes rows (different groups still hold distinct comment threads for seeding); tags
+ * duplicates with a deterministic group ID & count and marks the first (highest-ranked) occurrence as primary.
+ */
+export function computeDuplicateGroups(
+  items: readonly { id: string; text: string }[],
+): Map<string, DuplicateGroupInfo> {
+  const buckets = new Map<string, string[]>();
+  for (const item of items) {
+    const norm = normalizeForDedup(item.text || '');
+    if (norm.length < MIN_DUPLICATE_TEXT_LENGTH) continue;
+    const key = `${norm.slice(0, 160)}|${Math.round(norm.length / 20)}`;
+    const list = buckets.get(key) ?? [];
+    list.push(item.id);
+    buckets.set(key, list);
+  }
+  const result = new Map<string, DuplicateGroupInfo>();
+  let groupSeq = 0;
+  for (const ids of buckets.values()) {
+    if (ids.length < 2) continue;
+    const groupId = `DUP-${String(++groupSeq).padStart(3, '0')}`;
+    ids.forEach((id, index) => {
+      result.set(id, { groupId, count: ids.length, isPrimary: index === 0 });
+    });
+  }
+  return result;
+}

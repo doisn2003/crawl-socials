@@ -77,6 +77,7 @@ const PLAN_PROPERTIES = {
             text: { type: 'string', minLength: 1, maxLength: 200 },
             family: { type: 'string', enum: ['REQUEST', 'EXPERIENCE', 'COMPARISON', 'PROBLEM', 'USE_CASE', 'BROAD'] },
             platforms: { type: 'array', items: { type: 'string', enum: ['facebook', 'threads'] }, minItems: 1, maxItems: 2 },
+            priority: { type: 'integer', minimum: 1, maximum: 100, description: 'Độ ưu tiên Vòng 1 (1..100, càng cao càng chạy trước và vào nhóm Top Core Facebook).' },
           },
           required: ['text'],
         },
@@ -107,6 +108,33 @@ const PLAN_PROPERTIES = {
       preferConsumerActor: { type: 'boolean', description: 'Ưu tiên CONSUMER/PROXY lên trên PROVIDER tự nhiên mà không xóa bài (mặc định true).' },
       notes: { type: 'string', maxLength: 600, description: 'Giải thích ngắn chiến lược xếp hạng.' },
     },
+  },
+  localPrefilter: {
+    type: 'object',
+    description: 'Bộ lọc thô cục bộ 0 đồng chạy TRƯỚC rawCap và AI để chặn bài rác rõ ràng (ví dụ BĐS hẻm ô tô, sổ hồng riêng) và ép từ neo trên Threads.',
+    properties: {
+      excludeTerms: { type: 'array', items: { type: 'string', maxLength: 120 }, maxItems: 100 },
+      requireAnyTerms: { type: 'array', items: { type: 'string', maxLength: 120 }, maxItems: 100 },
+      requireAnyTermsByPlatform: {
+        type: 'object',
+        properties: {
+          facebook: { type: 'array', items: { type: 'string', maxLength: 120 }, maxItems: 100 },
+          threads: { type: 'array', items: { type: 'string', maxLength: 120 }, maxItems: 100 },
+        },
+        additionalProperties: false,
+      },
+      exemptIfContains: { type: 'array', items: { type: 'string', maxLength: 120 }, maxItems: 50 },
+    },
+    additionalProperties: false,
+  },
+  distribution: {
+    type: 'object',
+    description: 'Chính sách phân phối từ khóa cho nhiều tài khoản (mặc định Facebook: Top 40 Core chạy chung + chia sharding phần còn lại; Threads: sharding).',
+    properties: {
+      mode: { type: 'string', enum: ['CORE_SHARED_SHARDED', 'DUPLICATE_ALL', 'SHARD_ALL'] },
+      facebookCoreSharedCount: { type: 'integer', minimum: 0, maximum: 1000 },
+    },
+    additionalProperties: false,
   },
   platforms: {
     type: 'array',

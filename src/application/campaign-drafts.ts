@@ -12,6 +12,8 @@ import { classifierRecipe } from './classification-service.js';
 import { compileCampaign, campaignFromModel, plannerRecipeHash } from './compile-campaign.js';
 import { MAX_SEARCH_QUERIES } from '../shared/collection-limits.js';
 import { validateLeadRankingPreferences, type LeadRankingPreferences } from '../domain/lead-ranking.js';
+import { validateLocalPrefilterConfig, type LocalPrefilterConfig } from '../domain/local-prefilter.js';
+import { validateQueryDistributionPreferences, type QueryDistributionPreferences } from '../domain/query-distribution.js';
 import { pinPlannerRecipe } from './planner-recipe-pin.js';
 import { SEMANTIC_PLANNER_POLICY, OPPORTUNITY_PLANNER_POLICY, INTENT_OPPORTUNITY_FILTER_VERSION } from '../domain/campaign-plan.js';
 import { compileSemanticTurn } from './semantic-campaign.js';
@@ -480,8 +482,17 @@ export function applyPreset(input: { directory: string } & ApplyCampaignPresetRe
   return view(record, save(location, record), receipt);
 }
 
+const DEFAULT_FAMILY_PRIORITY: Record<'REQUEST' | 'EXPERIENCE' | 'COMPARISON' | 'PROBLEM' | 'USE_CASE' | 'BROAD', number> = {
+  REQUEST: 90,
+  COMPARISON: 80,
+  PROBLEM: 70,
+  EXPERIENCE: 60,
+  USE_CASE: 55,
+  BROAD: 40,
+};
+
 export interface NormalizedExternalPlan {
-  queries: Array<{ text: string; family: 'REQUEST' | 'EXPERIENCE' | 'COMPARISON' | 'PROBLEM' | 'USE_CASE' | 'BROAD'; platforms: ('facebook' | 'threads')[] }>;
+  queries: Array<{ text: string; family: 'REQUEST' | 'EXPERIENCE' | 'COMPARISON' | 'PROBLEM' | 'USE_CASE' | 'BROAD'; platforms: ('facebook' | 'threads')[]; priority: number }>;
   keywords: string[];
   prompt?: string;
   brandContext?: string;
@@ -496,6 +507,8 @@ export interface NormalizedExternalPlan {
   preferred_geographies: string[];
   assumptions: string[];
   ranking?: LeadRankingPreferences;
+  localPrefilter?: LocalPrefilterConfig;
+  distribution?: QueryDistributionPreferences;
   platforms?: ('facebook' | 'threads')[];
   autoStart: boolean;
   sourceClient?: string;
@@ -506,11 +519,13 @@ export function normalizeExternalPlanInput(value: unknown): NormalizedExternalPl
   const rawQueries = value.queries;
   if (!Array.isArray(rawQueries) || !rawQueries.length || rawQueries.length > MAX_SEARCH_QUERIES) throw Error('EXTERNAL_PLAN_QUERIES_INVALID');
   const seen = new Set<string>();
-  const queries: NormalizedExternalPlan['queries'] = [];
-  for (const item of rawQueries) {
+  const queries: Array<NormalizedExternalPlan['queries'][number] & { order: number }> = [];
+  let hasExplicitPriority = false;
+  for (const [order, item] of rawQueries.entries()) {
     let rawText: unknown;
     let family: NormalizedExternalPlan['queries'][number]['family'] = 'BROAD';
     let platforms: ('facebook' | 'threads')[] = ['threads', 'facebook'];
+    let explicitPriority: number | undefined;
     if (typeof item === 'string') {
       rawText = item;
     } else if (object(item)) {
@@ -524,6 +539,13 @@ export function normalizeExternalPlanInput(value: unknown): NormalizedExternalPl
           || item.platforms.some(p => p !== 'facebook' && p !== 'threads')) throw Error('EXTERNAL_PLAN_QUERIES_INVALID');
         platforms = [...new Set(item.platforms as ('facebook' | 'threads')[])];
       }
+      if (item.priority !== undefined) {
+        if (typeof item.priority !== 'number' || !Number.isSafeInteger(item.priority) || item.priority < 1 || item.priority > 100) {
+          throw Error('EXTERNAL_PLAN_QUERIES_INVALID');
+        }
+        explicitPriority = item.priority;
+        hasExplicitPriority = true;
+      }
     } else throw Error('EXTERNAL_PLAN_QUERIES_INVALID');
     if (typeof rawText !== 'string') throw Error('EXTERNAL_PLAN_QUERIES_INVALID');
     const clean = rawText.normalize('NFC').replace(/\s+/gu, ' ').trim();
@@ -531,9 +553,15 @@ export function normalizeExternalPlanInput(value: unknown): NormalizedExternalPl
     const key = clean.toLocaleLowerCase();
     if (seen.has(key)) continue;
     seen.add(key);
-    queries.push({ text: clean, family, platforms });
+    queries.push({ text: clean, family, platforms, priority: explicitPriority ?? DEFAULT_FAMILY_PRIORITY[family], order });
   }
   if (!queries.length) throw Error('EXTERNAL_PLAN_QUERIES_INVALID');
+  // When Desktop AI supplies explicit priorities, stably sort highest-priority queries to the front
+  // so Top-40 Core FB sharing and Round-1 execution always run the hottest queries first.
+  if (hasExplicitPriority) {
+    queries.sort((a, b) => b.priority - a.priority || a.order - b.order);
+  }
+  const normalizedQueries: NormalizedExternalPlan['queries'] = queries.map(({ order: _order, ...rest }) => rest);
 
   const optText = (field: unknown, max: number): string | undefined => {
     if (field === undefined || field === null) return undefined;
@@ -562,14 +590,16 @@ export function normalizeExternalPlanInput(value: unknown): NormalizedExternalPl
   }
   if (value.autoStart !== undefined && typeof value.autoStart !== 'boolean') throw Error('EXTERNAL_PLAN_INVALID');
   const ranking = value.ranking !== undefined ? validateLeadRankingPreferences(value.ranking) : undefined;
+  const localPrefilter = value.localPrefilter !== undefined ? validateLocalPrefilterConfig(value.localPrefilter) : undefined;
+  const distribution = value.distribution !== undefined ? validateQueryDistributionPreferences(value.distribution) : undefined;
   const prompt = optText(value.prompt, 10000);
   const brandContext = optText(value.brandContext, 10000);
   const topic = optText(value.topic, 300);
   const sourceClient = optText(value.sourceClient, 80);
 
   return {
-    queries,
-    keywords: queries.map(q => q.text),
+    queries: normalizedQueries,
+    keywords: normalizedQueries.map(q => q.text),
     ...(prompt ? { prompt } : {}),
     ...(brandContext !== undefined ? { brandContext } : {}),
     ...(topic ? { topic } : {}),
@@ -583,6 +613,8 @@ export function normalizeExternalPlanInput(value: unknown): NormalizedExternalPl
     preferred_geographies: optList(value.preferred_geographies),
     assumptions: optList(value.assumptions),
     ...(ranking ? { ranking } : {}),
+    ...(localPrefilter ? { localPrefilter } : {}),
+    ...(distribution ? { distribution } : {}),
     ...(platforms ? { platforms } : {}),
     autoStart: value.autoStart === true,
     ...(sourceClient ? { sourceClient } : {}),
@@ -672,8 +704,18 @@ export function prepareExternalDraft(input: {
   };
   const files = paths(location);
   atomic(join(files.opportunity, 'draft-cost.json'), receipt);
+  atomic(join(files.opportunity, 'query-priorities.json'), {
+    schemaVersion: 1,
+    priorities: Object.fromEntries(plan.queries.map(q => [q.text, q.priority])),
+  });
   if (plan.ranking) {
     atomic(join(files.opportunity, 'lead-ranking-preferences.json'), { schemaVersion: 1, ...plan.ranking });
+  }
+  if (plan.localPrefilter) {
+    atomic(join(files.opportunity, 'local-prefilter.json'), { schemaVersion: 1, ...plan.localPrefilter });
+  }
+  if (plan.distribution) {
+    atomic(join(files.opportunity, 'query-distribution.json'), { schemaVersion: 1, ...plan.distribution });
   }
   return view(record, save(location, record), receipt);
 }

@@ -171,6 +171,25 @@ export async function createOpportunityPipeline(input: OpportunityPipelineInput)
     } catch { localPrefilter = createLocalPrefilter(null); }
   }
   const localPrefilterStats: LocalPrefilterStats = emptyLocalPrefilterStats();
+  const queryPrioritiesFile = join(directory, 'query-priorities.json');
+  const initialQueryPriorities = new Map<string, number>();
+  const familyPriority: Record<string, number> = { REQUEST: 90, COMPARISON: 80, PROBLEM: 70, EXPERIENCE: 60, USE_CASE: 55, BROAD: 40 };
+  for (const q of baselineCampaign.queries) {
+    initialQueryPriorities.set(q.text, familyPriority[q.family] ?? 50);
+  }
+  if (existsSync(queryPrioritiesFile)) {
+    try {
+      const raw = JSON.parse(readFileSync(queryPrioritiesFile, 'utf8')) as { priorities?: Record<string, unknown> };
+      if (raw?.priorities && typeof raw.priorities === 'object') {
+        for (const [k, v] of Object.entries(raw.priorities)) {
+          if (typeof v === 'number' && Number.isFinite(v) && v >= 1 && v <= 100) {
+            initialQueryPriorities.set(k, v);
+            initialQueryPriorities.set(k.toLocaleLowerCase(), v);
+          }
+        }
+      }
+    } catch { /* fallback to family-derived priorities */ }
+  }
   const storagePolicy = pinStoragePolicy({ directory, campaignSha256: contentHash(baselineCampaign), existingRun: campaignExisted,
     ...(input.storageLimits ? { limits: input.storageLimits } : {}) });
   if (!campaignExisted) atomicJson(campaignFile, baselineCampaign);
@@ -808,7 +827,16 @@ export async function createOpportunityPipeline(input: OpportunityPipelineInput)
     }, isWatching: () => watchEnabled || assessmentActive,
     progress: (): OpportunityProgress => structuredClone({ ...progress, modelScheduling: gateway.summary().scheduling }), refreshProgress: publish,
     queries: (platform: Platform) => initialDiscoveryQueries(campaign, platform),
-    queryPriority: (platform: Platform, query: string) => { const score = queryScores.find(s => s.platform === platform && s.query === query); return score ? score.accepted / Math.max(1, score.observed) : 0; },
+    queryPriority: (platform: Platform, query: string) => {
+      const initial = initialQueryPriorities.get(query) ?? initialQueryPriorities.get(query.toLocaleLowerCase()) ?? 50;
+      const score = queryScores.find(s => s.platform === platform && s.query === query);
+      if (!score || score.observed < 5) {
+        // Round 1 (before enough real yield observations): run high-intent / model-specific queries first.
+        return initial / 1000;
+      }
+      // Round 2+: Bayesian-smoothed acceptance yield with initial priority tie-breaker.
+      return (score.accepted + 0.5) / (score.observed + 5) + initial / 100_000;
+    },
     async expandQueries(request?: CoverageExpansionRequest) {
       if (!rebuild || (off && !campaign.discovery_plan) || stopped || (modelHalted && !campaign.discovery_plan) || targetReached()) return [];
       try {

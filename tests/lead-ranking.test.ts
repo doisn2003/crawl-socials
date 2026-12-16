@@ -4,7 +4,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import ExcelJS from 'exceljs';
-import { compareLeadRanks, rankDecisionAttributes, validateLeadRankingPreferences } from '../src/domain/lead-ranking.js';
+import { compareLeadRanks, computeDuplicateGroups, rankDecisionAttributes, validateLeadRankingPreferences } from '../src/domain/lead-ranking.js';
 import { opportunityEvidenceDecision, opportunityPolicy, type OpportunityEvidence } from '../src/domain/opportunity-evidence.js';
 import { withFilterPolicy } from '../src/application/filter-policy.js';
 import { literalCampaign } from '../src/application/compile-campaign.js';
@@ -159,6 +159,72 @@ test('exportOpportunityWorkbook sorts SUITABLE rows Tier 1 -> Tier 4 (ADJACENT) 
     assert.equal(sheet.getRow(3).getCell(tierIdx).value, 'TIER_2_WARM');
     assert.equal(sheet.getRow(4).getCell(rootIdx).value, 'root-adj');
     assert.equal(sheet.getRow(4).getCell(tierIdx).value, 'TIER_4_ADJACENT');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('computeDuplicateGroups tags cross-group reposts without deleting them and workbook appends duplicate columns at end', async () => {
+  const repeated = 'Mình cần tìm mua ô tô cũ tầm 550 triệu số tự động cho gia đình 4 người ở Hà Nội, ưu tiên xe Nhật ít hỏng vặt.';
+  const groups = computeDuplicateGroups([
+    { id: 'p1', text: repeated },
+    { id: 'p2', text: 'Bài ngắn thôi' },
+    { id: 'p3', text: '  MÌNH CẦN TÌM MUA Ô TÔ CŨ TẦM 550 TRIỆU SỐ TỰ ĐỘNG CHO GIA ĐÌNH 4 NGƯỜI Ở HÀ NỘI, ƯU TIÊN XE NHẬT ÍT HỎNG VẶT!!! ' },
+  ]);
+  assert.equal(groups.get('p1')?.count, 2);
+  assert.equal(groups.get('p1')?.isPrimary, true);
+  assert.equal(groups.get('p3')?.count, 2);
+  assert.equal(groups.get('p3')?.isPrimary, false);
+  assert.equal(groups.get('p1')?.groupId, groups.get('p3')?.groupId);
+  assert.equal(groups.has('p2'), false);
+
+  const dir = mkdtempSync(join(tmpdir(), 'findlink-dup-xlsx-'));
+  try {
+    const campaign = withFilterPolicy(literalCampaign({
+      campaign_id: 'crawl-11111111-1111-4111-8111-111111111112',
+      prompt: 'Tìm người hỏi mua ô tô',
+      seed_queries: ['mua ô tô cũ'],
+      languages: ['vi'],
+    }), 'STANDARD');
+    const s1 = makeSnapshot('snap-1', 'root-1', repeated);
+    const s2 = makeSnapshot('snap-2', 'root-2', repeated);
+    const s3 = makeSnapshot('snap-3', 'root-3', 'Tài chính 600 triệu đang phân vân giữa Toyota Vios cũ và Hyundai Accent lướt cho người mới lái.');
+    const mkDecision = (snap: ConversationSnapshot, id: string, why: string) => ({
+      ...opportunityEvidenceDecision(campaign, snap, {
+        i: 0, topic: 'RELATED', promotion: 'NO', actor: 'CONSUMER', opportunities: ['DIRECT_NEED'],
+        usefulness: 'CONCRETE', goal_fit: 'EXACT', hard: 'PASS', time: 'CURRENT',
+        ev: [0], why, flags: [],
+      }, 'gemini-3.1-flash-lite'),
+      id, platform: 'threads' as const, root_post_id: snap.root_post_id, created_at: '2026-12-14T03:03:00.000Z',
+    });
+    const d1 = mkDecision(s1, 'dec-1', 'Hỏi mua xe');
+    const d2 = mkDecision(s2, 'dec-2', 'Hỏi mua xe (đăng chéo nhóm)');
+    const d3 = mkDecision(s3, 'dec-3', 'Phân vân Vios và Accent');
+
+    const xlsxPath = join(dir, 'dedup.xlsx');
+    await exportOpportunityWorkbook(xlsxPath, {
+      campaign, progress: {}, cost: {},
+      snapshots: [s1, s2, s3],
+      decisions: [d1, d2, d3],
+      conversations: [
+        { snapshot: s1, decision: d1, stale: false },
+        { snapshot: s2, decision: d2, stale: false },
+        { snapshot: s3, decision: d3, stale: false },
+      ],
+    });
+    const wb = new ExcelJS.Workbook();
+    await wb.xlsx.readFile(xlsxPath);
+    const sheet = wb.getWorksheet('Conversations')!;
+    const headers = (sheet.getRow(1).values as unknown[]).slice(1);
+    const rootIdx = headers.indexOf('root_post_id') + 1;
+    const dupIdIdx = headers.indexOf('duplicate_group_id') + 1;
+    const dupCntIdx = headers.indexOf('duplicate_count') + 1;
+    assert.ok(dupIdIdx > 30, 'duplicate columns must be appended at the end to preserve legacy indices');
+    // Both primary posts (root-1 and root-3) appear BEFORE secondary duplicate copy (root-2).
+    const order = [2, 3, 4].map(r => sheet.getRow(r).getCell(rootIdx).value);
+    assert.equal(order[2], 'root-2');
+    assert.equal(sheet.getRow(4).getCell(dupIdIdx).value, 'DUP-001');
+    assert.equal(sheet.getRow(4).getCell(dupCntIdx).value, '2');
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
