@@ -526,6 +526,10 @@ const reasonLabels: Record<string, string> = {
   APP_SHUTDOWN: 'Ứng dụng đã đóng trong khi thu thập.',
   APP_INTERRUPTED: 'Ứng dụng đã đóng trong khi thu thập; dữ liệu đã lưu được giữ lại.',
   SESSION_SAVE_FAILED: 'Không lưu được phiên tài khoản. Bài viết đã thu vẫn được giữ.',
+  STORAGE_FILE_LOCKED: 'File dữ liệu tạm bị khóa bởi hệ thống (Windows/sao lưu). Bài đã tìm được vẫn được lưu; bạn có thể chọn Tiếp tục.',
+  STORAGE_DISK_FULL: 'Ổ cứng không còn đủ dung lượng trống để lưu dữ liệu. Giải phóng bộ nhớ rồi chọn Tiếp tục.',
+  CAPTURE_FAILED: 'Quá trình bắt dữ liệu từ trang mạng xã hội bị gián đoạn. Bài đã tìm được vẫn được lưu; bạn có thể chọn Tiếp tục.',
+  QUERY_WORKER_FAILED: 'Một số từ khóa gặp lỗi trong lượt chạy. Bài đã tìm được vẫn được lưu; bạn có thể chọn Tiếp tục.',
   PARTIAL_SOURCE_STOPPED: 'Đã dừng sớm sau khi thu được một phần bài; dữ liệu đã được lưu.',
   INTERRUPTED: 'Lượt thu trước bị gián đoạn.'
 };

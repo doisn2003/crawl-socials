@@ -440,3 +440,50 @@ test('transient Windows file-lock errors during heartbeat do not abort queued qu
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+test('transient EPERM during onRecords publish does not poison or abort remaining queries, while ENOSPC surfaces STORAGE_DISK_FULL', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'csd-onrecords-resilience-'));
+  try {
+    const windows = createWindowScheduler({ sample: () => ({ freeBytes: 12e9, totalBytes: 16e9, cpuBusy: 0 }), staggerMs: 0 });
+    let progressCalls = 0;
+    let epermInjected = false;
+    const result = await runQueryCollectors({
+      platform: 'facebook',
+      profileId: 'fixture',
+      shouldStop: () => false,
+      onProgress() {
+        progressCalls++;
+        if (progressCalls === 3 && !epermInjected) {
+          epermInjected = true;
+          throw Object.assign(new Error('EPERM: operation not permitted, rename run-state.json'), { code: 'EPERM' });
+        }
+      },
+      config: { runId: 'onrecords-transient', output: join(root, 'transient'), queries: ['bhnt 1', 'bhnt 2'], maxMinutes: 10, windowMode: 'AUTO' },
+    }, async child => {
+      await child.onRecords?.([{ post_id: 'p-' + (child.config.queries as string[])[0], text: 'cần tư vấn bhnt', query: (child.config.queries as string[])[0], post_url: 'https://www.facebook.com/posts/1' }], { run_id: 'r1' });
+      return { stop_reason: 'SOURCE_EXHAUSTED', summary: { unique: 1 }, session_flush: 'OK' };
+    }, windows);
+    assert.equal(epermInjected, true);
+    assert.equal(result.stop_reason, 'SOURCE_EXHAUSTED');
+
+    const fullWindows = createWindowScheduler({ sample: () => ({ freeBytes: 12e9, totalBytes: 16e9, cpuBusy: 0 }), staggerMs: 0 });
+    const fullResult = await runQueryCollectors({
+      platform: 'facebook',
+      profileId: 'fixture',
+      shouldStop: () => false,
+      onProgress() {},
+      onRecords: async () => { throw Object.assign(new Error('ENOSPC: no space left on device'), { code: 'ENOSPC' }); },
+      config: { runId: 'onrecords-enospc', output: join(root, 'enospc'), queries: ['bhnt full'], maxMinutes: 10, windowMode: 'AUTO' },
+    }, async child => {
+      try {
+        await child.onRecords?.([{ post_id: 'p-full', text: 'test', query: 'bhnt full', post_url: 'https://www.facebook.com/posts/2' }], { run_id: 'r2' });
+      } catch {
+        return { stop_reason: 'CAPTURE_FAILED', summary: { unique: 0 }, session_flush: 'OK' };
+      }
+      return { stop_reason: 'SOURCE_EXHAUSTED', summary: { unique: 1 }, session_flush: 'OK' };
+    }, fullWindows);
+    assert.equal(fullResult.stop_reason, 'STORAGE_DISK_FULL');
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});

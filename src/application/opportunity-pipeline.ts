@@ -2,7 +2,7 @@ import { existsSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import type { WebContents } from 'electron';
-import { atomicJson } from '../infrastructure/config/user-config.js';
+import { atomicJson, isTransientFsError } from '../infrastructure/config/user-config.js';
 import { ProjectPostStore } from '../infrastructure/storage/project-post-store.js';
 import { createAsyncConversationStore } from '../infrastructure/storage/async-conversation-store.js';
 import type { AsyncConversationStore } from '../infrastructure/storage/async-conversation-store.js';
@@ -335,7 +335,9 @@ export async function createOpportunityPipeline(input: OpportunityPipelineInput)
         watchPending: watch.pending, watchNextAt: watch.next_at, watchActive: watchEnabled,
         ...(assessment ? { assessmentPending: assessment.pending, assessmentNextAt: modelHalted ? assessment.next_future_at : assessment.next_at, assessmentActive } : {}),
         phase: stopped ? 'PAUSED' : modelHalted ? 'MODEL_PAUSED' : watchEnabled || assessmentActive ? 'WATCHING' : discoveryEnded ? off ? 'SETTLED' : hasClassificationWork ? 'PROCESSING' : visibleCounts(total).pending ? 'PARTIAL' : 'SETTLED' : 'COLLECTING' };
-      atomicJson(join(directory, 'progress.json'), progress); input.onProgress?.(structuredClone(progress));
+      try { atomicJson(join(directory, 'progress.json'), progress); }
+      catch (error) { if (!isTransientFsError(error)) throw error; }
+      input.onProgress?.(structuredClone(progress));
       } while (publishDirty && !closed);
     })().finally(() => { publishWork = null; });
     return publishWork;

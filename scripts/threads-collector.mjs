@@ -125,7 +125,7 @@ export async function runThreadsCollector({config,host,profileId,onProgress=()=>
     const objects=decode(e.body),errors=JSON.stringify(objects.flatMap(o=>o?.errors||o?.error||[]));
     if(/rate.?limit|challenge|checkpoint|login required|temporarily blocked/i.test(errors)){stopReason='ACCOUNT_BARRIER';event({event:'GRAPHQL_BARRIER',response_sha256:hash(e.body)});continue;}
     await persist(objects,'BROWSER_RESPONSE',hash(e.body),info);
-   }catch(e){stopReason=e.message==='ACCOUNT_BARRIER'?'ACCOUNT_BARRIER':'CAPTURE_FAILED';event({event:'CAPTURE_FAILED',code:stopReason});}finally{reads--;requestInfo.delete(e.transportRequestId);}
+   }catch(e){stopReason=e.message==='ACCOUNT_BARRIER'?'ACCOUNT_BARRIER':'CAPTURE_FAILED';event({event:'CAPTURE_FAILED',code:e?.message||stopReason});}finally{reads--;requestInfo.delete(e.transportRequestId);}
   }})().catch(()=>{stopReason='OBSERVER_READER_FAILED';});
   readers.add(reader);void reader.finally(()=>readers.delete(reader));
  }

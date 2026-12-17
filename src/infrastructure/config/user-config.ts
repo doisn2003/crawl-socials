@@ -66,6 +66,14 @@ export function isTransientFsError(error: unknown): boolean {
   return typeof errCode === 'string' && TRANSIENT_FS_CODES.has(errCode);
 }
 
+export function fsErrorCode(error: unknown): string | null {
+  if (isTransientFsError(error)) return 'STORAGE_FILE_LOCKED';
+  const errCode = (error as NodeJS.ErrnoException | null)?.code;
+  if (errCode === 'ENOSPC') return 'STORAGE_DISK_FULL';
+  if (typeof errCode === 'string' && /^E[A-Z0-9_]{1,40}$/.test(errCode)) return 'STORAGE_' + errCode;
+  return null;
+}
+
 function pauseSync(ms: number): void {
   if (sleepBuffer) { Atomics.wait(sleepBuffer, 0, 0, ms); return; }
   const until = Date.now() + ms;
@@ -90,7 +98,7 @@ export function atomicJson(
   const rename = ops.rename ?? fs.renameSync;
   const remove = ops.remove ?? fs.rmSync;
   const pause = ops.pause ?? pauseSync;
-  const maxRetries = ops.maxRetries ?? 8;
+  const maxRetries = ops.maxRetries ?? 12;
   const payload = JSON.stringify(value, null, indent);
   const temp = `${file}.${process.pid}.${++tempSeq}.${randomBytes(4).toString('hex')}.tmp`;
   try {
@@ -100,7 +108,7 @@ export function atomicJson(
         break;
       } catch (error) {
         if (!isTransientFsError(error) || attempt >= maxRetries) throw error;
-        pause(Math.min(100, 15 * (attempt + 1)));
+        pause(Math.min(200, 20 * (attempt + 1)));
       }
     }
     for (let attempt = 0; ; attempt++) {
@@ -109,7 +117,7 @@ export function atomicJson(
         return;
       } catch (error) {
         if (!isTransientFsError(error) || attempt >= maxRetries) throw error;
-        pause(Math.min(100, 15 * (attempt + 1)));
+        pause(Math.min(200, 20 * (attempt + 1)));
       }
     }
   } catch (error) {

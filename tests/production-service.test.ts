@@ -501,3 +501,107 @@ test('terminal progress is detached and exposes no account, keyword, path or pos
     assert.equal(service.progress()!.platforms[0]!.count, 42);
   } finally { hold.resolve(); await service.settled(); }
 }));
+
+test('transient Windows EPERM during progress save does not fail the run, and one failed ingest batch never poisons subsequent accounts', async () => temporary(async directory => {
+  const fixture = hostWithProfiles();
+  const seenIngests: string[] = [];
+  let failOnce = true;
+  const service = createProductionService({
+    directory,
+    version: 'test',
+    host: fixture.host,
+    collectConversation: async () => ({ stop_reason: 'SOURCE_EXHAUSTED', records: [] } as never),
+    createOpportunity: async options => ({
+      campaign: {
+        schema_version: 2,
+        campaign_id: 'c1',
+        filter_mode: 'STANDARD',
+        filter_version: 'opportunity-posts-v2',
+        result_policy: 'GLOBAL_FIRST_QUALIFIED',
+        queries: [{ text: 'bhnt', family: 'REQUEST', platforms: ['facebook', 'threads'] }],
+        budget: { raw_cap: 100, max_run_minutes: 60 },
+        watch: { enabled: false },
+      },
+      context: { evaluation_key: 'k1' },
+      store: {} as never,
+      queries: () => ['bhnt'],
+      queryPriority: () => 50,
+      discoveryStopReason: () => null,
+      targetReached: () => false,
+      backpressure: async () => {},
+      expandQueries: async () => [],
+      ingestRows: async (platform: string, rows: unknown[]) => {
+        if (failOnce) {
+          failOnce = false;
+          throw Object.assign(new Error('EPERM: transient batch lock'), { code: 'EPERM' });
+        }
+        seenIngests.push(`${platform}:${rows.length}`);
+        options.onProgress?.({
+          phase: 'COLLECTING',
+          counts: { raw: seenIngests.length, comments: 0, suitable: 0, notSuitable: 0, notYet: 0, unrelated: 0, pending: 0, failed: 0 },
+          byPlatform: {
+            facebook: { raw: 1, comments: 0, suitable: 0, notSuitable: 0, notYet: 0, unrelated: 0, pending: 0, failed: 0 },
+            threads: { raw: 1, comments: 0, suitable: 0, notSuitable: 0, notYet: 0, unrelated: 0, pending: 0, failed: 0 },
+          },
+          costUsd: 0,
+          costUpperUsd: 0,
+          usageUnknown: 0,
+          lastError: null,
+          preview: [],
+        } as never);
+      },
+      drain: async () => {},
+      stop: async () => {},
+      close: async () => {},
+      refreshProgress: async () => {},
+      progress: () => ({
+        phase: 'SETTLED',
+        counts: { raw: seenIngests.length, comments: 0, suitable: 0, notSuitable: 0, notYet: 0, unrelated: 0, pending: 0, failed: 0 },
+        byPlatform: {
+          facebook: { raw: 1, comments: 0, suitable: 0, notSuitable: 0, notYet: 0, unrelated: 0, pending: 0, failed: 0 },
+          threads: { raw: 1, comments: 0, suitable: 0, notSuitable: 0, notYet: 0, unrelated: 0, pending: 0, failed: 0 },
+        },
+        costUsd: 0,
+        costUpperUsd: 0,
+        usageUnknown: 0,
+        lastError: null,
+        preview: [],
+      } as never),
+      startWatching: async () => false,
+      results: async () => ({ schema_version: 2, items: [], summary: {} } as never),
+    } as never),
+    collect: async input => {
+      posts(input, 1);
+      // Verify transient EPERM on run-state.json during progress save is tolerated
+      const originalRename = fs.renameSync;
+      let injected = false;
+      fs.renameSync = ((source: fs.PathLike, target: fs.PathLike) => {
+        if (!injected && String(target).endsWith('run-state.json')) {
+          injected = true;
+          throw Object.assign(new Error('EPERM: transient lock on run-state.json'), { code: 'EPERM' });
+        }
+        return originalRename(source, target);
+      }) as typeof fs.renameSync;
+      try {
+        input.onProgress({ total: 1 });
+      } finally {
+        fs.renameSync = originalRename;
+      }
+      // First account's batch rejects once; second account's batch must still succeed
+      await input.onRecords?.([{ post_id: `${input.platform}-1`, text: 'tư vấn bhnt', query: 'bhnt' }], { run_id: 'r1' }).catch(() => {});
+      await input.onRecords?.([{ post_id: `${input.platform}-2`, text: 'so sánh bhnt', query: 'bhnt' }], { run_id: 'r1' });
+      return { stop_reason: 'SOURCE_EXHAUSTED', summary: { unique: 1 } };
+    },
+  });
+  service.saveConfig({
+    schemaVersion: 2,
+    keywords: ['bhnt'],
+    minimumPosts: 10,
+    opportunity: { enabled: true, prompt: 'tìm khách bhnt', brandContext: '', filterMode: 'OFF', totalTarget: 10, rawCap: 100, budgetUsd: 0, commentsEnabled: false },
+  });
+  await service.start({ profiles: selection });
+  await service.settled();
+  const result = service.results();
+  assert.notEqual(result.run.state, 'FAILED');
+  assert.ok(seenIngests.length >= 3, `expected non-poisoned ingests across both platforms, got ${seenIngests.length}`);
+}));

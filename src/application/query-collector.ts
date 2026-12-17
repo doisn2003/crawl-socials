@@ -2,7 +2,7 @@ import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { createHash } from 'node:crypto';
 import type { CollectorInput, CollectorReceipt } from './production-service.js';
-import { atomicJson, isTransientFsError } from '../infrastructure/config/user-config.js';
+import { atomicJson, fsErrorCode, isTransientFsError } from '../infrastructure/config/user-config.js';
 import { createFacebookCollectorStore } from '../infrastructure/browser/facebook-collector-store.js';
 import { createThreadsCollectorStore } from '../infrastructure/browser/threads-collector-store.js';
 import { sharedWindows, type createWindowScheduler } from './window-scheduler.js';
@@ -11,7 +11,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 type Task = { id: string; worker: number; query: string; state: string; reason: string | null; slices: number; newRecords: number; attempts: number;
   observed?: number; duplicates?: number; elapsedMs?: number; pages?: number; replayPages?: number; warmExtensions?: number;
   stallRecoveries?: number; crashRecoveries?: number; retryAt?: number | null; recoveryPending?: boolean; diagnostics?: unknown; };
-const code = (e: unknown) => e instanceof Error && /^[A-Z][A-Z0-9_]{1,100}$/.test(e.message) ? e.message : 'QUERY_FAILED';
+const code = (e: unknown) => fsErrorCode(e) ?? (e instanceof Error && /^[A-Z][A-Z0-9_]{1,100}$/.test(e.message) ? e.message : 'QUERY_FAILED');
 // Keep aligned with discovery-frontier.mjs; this grants one recovery after the renderer fix, not a budget reset.
 const COLLECTOR_REVISION = 'offscreen-rendering-v1';
 
@@ -51,6 +51,7 @@ export async function runQueryCollectors(input: CollectorInput, collect: (input:
   const stopReason = () => input.shouldStop() ? 'USER_STOP' : barrier ?? input.collectionLimitReason?.() ?? (now() >= deadline ? 'RUN_DEADLINE' : null);
   function publish() { atomicJson(file, { fingerprint, startedAt, tasks, resources: windows.status(), expansionError, expansionExhausted,
     expansionDeferred, collectorRevision: COLLECTOR_REVISION, ...(renderingMigration ? { renderingMigration } : {}) }); input.onProgress({ total: store.count, workers: structuredClone(tasks), resources: windows.status() }); }
+  function publishBestEffort() { try { publish(); } catch (error) { if (!isTransientFsError(error)) throw error; } }
   async function expand(completeInitial = false) {
     if (stopReason() || !input.expandQueries || tasks.length >= MAX_SEARCH_QUERIES || (!completeInitial && (expansionExhausted || expansionDeferred))) return;
     try {
@@ -65,7 +66,7 @@ export async function runQueryCollectors(input: CollectorInput, collect: (input:
       expansionExhausted = !incomplete; expansionDeferred = incomplete && ++expansionFailures >= 3;
       input.onProgress({ event: 'QUERY_EXPANSION_FAILED' });
     }
-    publish();
+    publishBestEffort();
   }
   publish();
   // Even a previously terminal collector must consult the versioned shared portfolio on explicit resume.
@@ -113,7 +114,7 @@ export async function runQueryCollectors(input: CollectorInput, collect: (input:
       try {
         lease = await windows.acquire(input.platform, input.config.windowMode === 'ALL', () => !!stopReason(), input.profileId);
         taskStarted = now();
-        task.state = 'RUNNING'; task.attempts++; publish();
+        task.state = 'RUNNING'; task.attempts++; publishBestEffort();
         const childId = runId.slice(0, 61) + '-q' + task.id;
         const child = { ...input.config, queryTaskPolicy: undefined, parallelWorkers: 1, runId: childId,
           output: join(output, 'queries', task.id), queries: [task.query], maxScrollsPerQuery: 3, includeContextCandidates: true };
@@ -129,8 +130,8 @@ export async function runQueryCollectors(input: CollectorInput, collect: (input:
               const result = input.platform === 'facebook' ? (store as ReturnType<typeof createFacebookCollectorStore>).persist(rows as never, provenance as never)
                 : (store as ReturnType<typeof createThreadsCollectorStore>).persist(rows as never, provenance as never);
               task.newRecords += result.new_records; task.observed = (task.observed ?? 0) + rows.length;
-              task.duplicates = (task.duplicates ?? 0) + rows.length - result.new_records; publish();
-            }); ingestion = work.catch(error => { barrier = code(error); }); return work;
+              task.duplicates = (task.duplicates ?? 0) + rows.length - result.new_records; publishBestEffort();
+            }); ingestion = work.catch(error => { if (!isTransientFsError(error)) barrier = code(error); }); return work;
           },
           onProgress(value) {
             if (['BARRIER', 'HTTP_BARRIER', 'GRAPHQL_BARRIER'].includes(value.event ?? '')) barrier = 'ACCOUNT_BARRIER';
@@ -179,7 +180,7 @@ export async function runQueryCollectors(input: CollectorInput, collect: (input:
       finally {
         if (taskStarted) task.elapsedMs = (task.elapsedMs ?? 0) + now() - taskStarted;
         lease?.release();
-        try { publish(); } catch (error) { if (!isTransientFsError(error)) throw error; }
+        publishBestEffort();
       }
     }));
     // Each completed round can consume or request the next shared, durably bounded query wave.

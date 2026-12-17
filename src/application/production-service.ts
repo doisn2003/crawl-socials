@@ -1,7 +1,7 @@
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
-import { atomicJson, createUserConfigStore } from '../infrastructure/config/user-config.js';
+import { atomicJson, createUserConfigStore, fsErrorCode, isTransientFsError } from '../infrastructure/config/user-config.js';
 import { throughput } from '../shared/throughput.js';
 import { DEFAULT_TIME_RANGE, resolveTimeRangeWindow } from '../shared/time-range.js';
 import { displayProfileLabel, isBrowserProfileId } from '../domain/browser-profile.js';
@@ -56,7 +56,7 @@ export interface CollectorReceipt { stop_reason: string; summary: { unique: numb
 type Row = Record<string, unknown>;
 const active = (run: RunState | null) => run?.state === 'RUNNING' || run?.state === 'STOPPING' || run?.opportunity?.watchActive === true || run?.opportunity?.assessmentActive === true;
 const platformValue = (value: unknown): value is Platform => value === 'facebook' || value === 'threads';
-const code = (error: unknown) => error instanceof Error && /^[A-Z][A-Z0-9_]{1,80}$/.test(error.message) ? error.message : 'COLLECTION_FAILED';
+const code = (error: unknown) => fsErrorCode(error) ?? (error instanceof Error && /^[A-Z][A-Z0-9_]{1,80}$/.test(error.message) ? error.message : 'COLLECTION_FAILED');
 const storageStopped = (reason: string | null | undefined): boolean => typeof reason === 'string' && reason.startsWith('STORAGE_');
 
 export function createProductionService(input: {
@@ -202,7 +202,13 @@ export function createProductionService(input: {
       || record.excludedRootKeys.some(key => typeof key !== 'string' || !/^(facebook|threads):[^\s:]{1,200}$/u.test(key))) throw Error('DISCOVERY_EXCLUSIONS_INVALID');
     return { excludedRootKeys: record.excludedRootKeys as string[] };
   }
+  let lastProgressSaved = 0;
   const saveRun = () => { if (run) { atomicJson(join(run.outputDirectory, 'run-state.json'), run); atomicJson(latestFile, run); } };
+  const saveRunProgress = () => {
+    if (!run || Date.now() - lastProgressSaved < 2000) return;
+    try { saveRun(); lastProgressSaved = Date.now(); }
+    catch (error) { if (!isTransientFsError(error)) throw error; }
+  };
   if (existsSync(latestFile)) {
     const saved = JSON.parse(readFileSync(latestFile, 'utf8')) as RunState;
     if (!/^crawl-[0-9a-f-]{36}$/.test(saved.id) || saved.outputDirectory !== join(input.directory, 'collections', saved.id) ||
@@ -345,7 +351,7 @@ export function createProductionService(input: {
       onProgress: value => {
         current.opportunity = value;
         for (const item of current.platforms) item.count = value.byPlatform[item.platform].raw;
-        saveRun();
+        saveRunProgress();
       } });
   }
   async function executeRetained() {
@@ -423,14 +429,14 @@ export function createProductionService(input: {
   async function execute(resume = false) {
     if (!run) return;
     executing = true;
+    lastProgressSaved = 0;
     const currentRun = run;
     let storageHalted = false;
     // One owner publishes observations into the campaign store across all accounts.
     let ingestion: Promise<void> = Promise.resolve();
     const ingest = (platform: Platform, profileId: string, records: Row[], provenance: Row) => {
       const task = ingestion.then(async () => { const annotated = projectRows(platform, records); await pipeline?.ingestRows(platform, annotated, { ...provenance, profile_id: profileId }); });
-      ingestion = task;
-      void task.catch(() => {});
+      ingestion = task.catch(() => {});
       return task;
     };
     try {
@@ -498,7 +504,6 @@ export function createProductionService(input: {
           mkdirSync(output, { recursive: true }); atomicJson(join(output, 'config.json'), config);
           if (!item.profileId || !(await input.host.sessionStatus(item.profileId))) throw Error('LOGIN_REQUIRED');
           if (stopped) throw Error('USER_STOP');
-          let lastSaved = 0;
           const receipt = await input.collect({ platform: item.platform, profileId: item.profileId, config, resume: collectorResume,
             shouldStop: () => stopped,
             ...(pipeline ? {
@@ -513,7 +518,7 @@ export function createProductionService(input: {
               if (value.workers) item.workers = value.workers;
               if (value.resources) item.resources = value.resources;
               if (Number.isSafeInteger(value.total) && Number(value.total) >= 0) item.count = Number(value.total);
-              if (Date.now() - lastSaved > 1500) { saveRun(); lastSaved = Date.now(); }
+              saveRunProgress();
             } });
           item.count = accountRows(item).length; item.reason = receipt.stop_reason;
           const regular = ['TARGET_REACHED', 'INTENT_TARGET_REACHED', 'RAW_BUDGET_REACHED', 'RAW_PLATFORM_SOFT_CAP_REACHED', 'MODEL_PAUSED', 'QUERY_BUDGET_COMPLETE', 'REPLAY_BUDGET_REACHED', 'SOURCE_EXHAUSTED', 'NO_PROGRESS', 'USER_STOP', 'RUN_DEADLINE', 'WINDOW_CLOSED', 'RESOURCE_MEMORY_WAIT', 'RESOURCE_YIELD'];
@@ -947,7 +952,7 @@ export function createProductionService(input: {
               const account = current.platforms.find(p => p.platform === platform && p.profileId && !blockedProfiles.has(p.profileId)); if (!account?.profileId) throw Error('PROFILE_NOT_FOUND');
               return input.withConversationWindow!(account.profileId, job);
             } } : {}),
-            onProgress: value => { current.opportunity = value; saveRun(); } });
+            onProgress: value => { current.opportunity = value; saveRunProgress(); } });
           run.keywords = [...new Set(pipeline.campaign.queries.map(q => q.text))]; saveRun();
         }
         if (selectedDraft) {
@@ -1005,7 +1010,7 @@ export function createProductionService(input: {
             const account = current.platforms.find(p => p.platform === platform && p.profileId && !blockedProfiles.has(p.profileId)); if (!account?.profileId) throw Error('PROFILE_NOT_FOUND');
             return input.withConversationWindow!(account.profileId, job);
           } } : {}),
-          onProgress: value => { current.opportunity = value; saveRun(); } });
+          onProgress: value => { current.opportunity = value; saveRunProgress(); } });
         current.state = 'RUNNING'; current.finishedAt = null;
         for (const item of current.platforms) { item.state = 'QUEUED'; item.reason = null; }
         saveRun(); work = execute(true); launched = true; void work.catch(() => {});

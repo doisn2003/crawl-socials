@@ -3,7 +3,7 @@ import test from 'node:test';
 import fs, { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
-import { atomicJson, createUserConfigStore, parseUserConfig } from '../src/infrastructure/config/user-config.js';
+import { atomicJson, createUserConfigStore, fsErrorCode, parseUserConfig } from '../src/infrastructure/config/user-config.js';
 import { MAX_SEARCH_QUERIES } from '../src/shared/collection-limits.js';
 
 function temporary(work: (directory: string) => void): void {
@@ -92,7 +92,7 @@ test('atomicJson retries transient Windows EPERM/EBUSY lock errors and cleans up
       fs.renameSync(source, target);
     },
   });
-  assert.deepEqual(pauses, [15, 30, 45]);
+  assert.deepEqual(pauses, [20, 40, 60]);
   assert.deepEqual(JSON.parse(readFileSync(file, 'utf8')), { ok: true, count: 42 });
   assert.equal(readdirSync(directory).some(name => name.endsWith('.tmp')), false);
 
@@ -103,4 +103,10 @@ test('atomicJson retries transient Windows EPERM/EBUSY lock errors and cleans up
   }), /EPERM/);
   assert.deepEqual(JSON.parse(readFileSync(file, 'utf8')), { ok: true, count: 42 });
   assert.equal(readdirSync(directory).some(name => name.endsWith('.tmp')), false);
+
+  assert.equal(fsErrorCode(Object.assign(new Error('locked'), { code: 'EPERM' })), 'STORAGE_FILE_LOCKED');
+  assert.equal(fsErrorCode(Object.assign(new Error('busy'), { code: 'EBUSY' })), 'STORAGE_FILE_LOCKED');
+  assert.equal(fsErrorCode(Object.assign(new Error('full'), { code: 'ENOSPC' })), 'STORAGE_DISK_FULL');
+  assert.equal(fsErrorCode(Object.assign(new Error('rofs'), { code: 'EROFS' })), 'STORAGE_EROFS');
+  assert.equal(fsErrorCode(new Error('QUERY_FAILED')), null);
 }));

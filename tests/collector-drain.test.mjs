@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { EventEmitter } from 'node:events';
 import { registerHooks } from 'node:module';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 
@@ -224,6 +224,70 @@ test('facebook-collector ignores background Subscription/Presence GraphQL traffi
 
     assert.equal(receipt.stop_reason, 'QUERY_BUDGET_COMPLETE');
     assert.ok(elapsed < 8000, `expected fast drain (<8s) without 35s timeout, took ${elapsed}ms`);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('threads-collector logs the underlying error message on CAPTURE_FAILED instead of swallowing it', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'csd-threads-err-'));
+  try {
+    const payload = JSON.stringify({
+      data: {
+        searchResults: {
+          edges: [{
+            node: {
+              thread: {
+                thread_items: [{
+                  post: {
+                    pk: '3975566122833663999',
+                    code: 'BhntPost1',
+                    user: { username: 'buyer1', full_name: 'Buyer One', text_post_app_is_private: false },
+                    caption: { text: 'Cần tư vấn mua bảo hiểm nhân thọ cho bé' },
+                    taken_at: Math.floor(Date.now() / 1000) - 3600,
+                    like_count: 2,
+                    text_post_app_info: { is_reply: false, direct_reply_count: 1 },
+                  },
+                }],
+              },
+            },
+          }],
+          page_info: { has_next_page: false },
+        },
+      },
+    });
+    const { host, profileId } = makeMockHost('threads', {
+      searchUrl: 'https://www.threads.com/graphql/query',
+      searchOperation: 'BarcelonaSearchResultsRefetchableQuery',
+      bgOperation: 'useBarcelonaBatchedDynamicPostCountsSubscriptionQuery',
+      payloadBody: payload,
+      domSnapshot: url => ({
+        url,
+        text: 'Cần tư vấn mua bảo hiểm nhân thọ cho bé',
+        login: false,
+        alerts: '',
+        links: ['https://www.threads.com/@buyer1/post/BhntPost1'],
+      }),
+    });
+    const receipt = await runThreadsCollector({
+      host,
+      profileId,
+      onRecords: async () => { throw Object.assign(new Error('EPERM: simulated lock on run-state.json'), { code: 'EPERM' }); },
+      config: {
+        runId: 'threads-err-code',
+        output: dir,
+        queries: ['mua bhnt'],
+        modes: ['top'],
+        maxScrollsPerQuery: 0,
+        maxMinutes: 5,
+        targetTotal: 100,
+        settleMs: 2000,
+        includeContextCandidates: true,
+      },
+    });
+    assert.equal(receipt.stop_reason, 'CAPTURE_FAILED');
+    const events = readFileSync(join(dir, 'runs', 'threads-err-code', 'events.jsonl'), 'utf8');
+    assert.match(events, /EPERM: simulated lock on run-state\.json/);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

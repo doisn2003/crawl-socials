@@ -205,9 +205,14 @@ async function bootstrap() {
     if (keyChanging) throw Error('GEMINI_KEY_BUSY');
     modelCommands++; try { return await work(); } finally { modelCommands--; }
   }
-  const requireIdleForKey = async () => {
+  const isServiceActive = async () => {
     const state = await service.getState();
-    if (state.run?.state === 'RUNNING' || state.run?.state === 'STOPPING' || state.run?.opportunity?.watchActive || state.run?.opportunity?.assessmentActive || state.campaignDraftPreparing) throw Error('GEMINI_KEY_RUN_ACTIVE');
+    return state.run?.state === 'RUNNING' || state.run?.state === 'STOPPING'
+      || state.run?.opportunity?.watchActive === true || state.run?.opportunity?.assessmentActive === true
+      || Boolean(state.campaignDraftPreparing);
+  };
+  const requireIdleForKey = async () => {
+    if (await isServiceActive()) throw Error('GEMINI_KEY_RUN_ACTIVE');
   };
   async function changeKey(work: () => Promise<unknown>) {
     if (keyChanging || modelCommands) throw Error('GEMINI_KEY_BUSY');
@@ -283,6 +288,7 @@ async function bootstrap() {
       liveUiDraft = { projectId: projects.state().activeProjectId, config: parsedConfig, selectedProfiles };
     },
     'csd:external-plan:import': value => modelCommand(() => {
+      backgroundBackup?.controller.abort(Error('PROJECT_BACKUP_CANCELLED'));
       const currentProjectId = projects.state().activeProjectId;
       const uiDraft = liveUiDraft?.projectId === currentProjectId ? liveUiDraft : null;
       return service.importExternalPlan(value, uiDraft ? { uiConfig: uiDraft.config, uiSelectedProfiles: uiDraft.selectedProfiles } : {});
@@ -298,10 +304,10 @@ async function bootstrap() {
         return service.registerRetainedSourceRoot(choice.filePaths[0]!);
       } finally { choosingRetainedRoot = false; }
     },
-    'csd:retained:start': value => modelCommand(() => service.startRetained(value)),
-    'csd:start': value => modelCommand(() => service.start(value)),
+    'csd:retained:start': value => modelCommand(() => { backgroundBackup?.controller.abort(Error('PROJECT_BACKUP_CANCELLED')); return service.startRetained(value); }),
+    'csd:start': value => modelCommand(() => { backgroundBackup?.controller.abort(Error('PROJECT_BACKUP_CANCELLED')); return service.start(value); }),
     'csd:stop': () => service.stop(),
-    'csd:resume': () => modelCommand(() => service.resume()),
+    'csd:resume': () => modelCommand(() => { backgroundBackup?.controller.abort(Error('PROJECT_BACKUP_CANCELLED')); return service.resume(); }),
     'csd:open-post': async value => {
       if (!value || typeof value !== 'object' || Array.isArray(value) || Object.keys(value).join() !== 'url' || typeof (value as { url: unknown }).url !== 'string') throw Error('POST_URL_INVALID');
       const url = new URL((value as { url: string }).url);
@@ -353,14 +359,20 @@ async function bootstrap() {
   app.once('will-quit', () => { for (const channel of Object.keys(handlers)) ipcMain.removeHandler(channel); });
   backupTimer = setInterval(() => {
     if (closing || projectChanging || backgroundBackup) return;
-    const controller = new AbortController();
-    const entry = {
-      controller,
-      done: projects.sync({ signal: controller.signal }).catch(() => {}).finally(() => {
-        if (backgroundBackup === entry) backgroundBackup = null;
-      }),
-    };
-    backgroundBackup = entry;
+    void (async () => {
+      try {
+        if (await isServiceActive()) return;
+      } catch { return; }
+      if (closing || projectChanging || backgroundBackup) return;
+      const controller = new AbortController();
+      const entry = {
+        controller,
+        done: projects.sync({ signal: controller.signal }).catch(() => {}).finally(() => {
+          if (backgroundBackup === entry) backgroundBackup = null;
+        }),
+      };
+      backgroundBackup = entry;
+    })();
   }, 30000);
   backupTimer.unref();
   await mainWindow.loadFile(uiFile);
@@ -385,6 +397,7 @@ async function bootstrap() {
           return liveUiDraft?.projectId === currentProjectId ? liveUiDraft.selectedProfiles : [];
         },
         importExternalPlan: value => modelCommand(() => {
+          backgroundBackup?.controller.abort(Error('PROJECT_BACKUP_CANCELLED'));
           const currentProjectId = projects.state().activeProjectId;
           const uiDraft = liveUiDraft?.projectId === currentProjectId ? liveUiDraft : null;
           return service.importExternalPlan(value, uiDraft ? { uiConfig: uiDraft.config, uiSelectedProfiles: uiDraft.selectedProfiles } : {});
